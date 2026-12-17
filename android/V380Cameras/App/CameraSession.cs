@@ -400,20 +400,24 @@ public sealed partial class CameraSession : IAsyncDisposable
 
     internal Task<CameraClock> ReadClockAsync(CancellationToken ct)
     {
-        var connection = LanSettingsConnection();
-        return CameraClockProtocol.ReadAsync(connection.Endpoint, config.Port, (uint)config.DeviceId, connection.Ticket, ct);
+        var connection = Connected();
+        return CameraClockProtocol.ReadAsync(connection.Endpoint, config.Port, (uint)config.DeviceId,
+            connection.Ticket, ct, ClockRelayLogin);
     }
+
+    private CameraClockProtocol.RelayLogin? ClockRelayLogin => config.Remote
+        ? new(config.Username, config.Password) : null;
 
     private readonly SemaphoreSlim clockWrite = new(1, 1);
 
     internal async Task<CameraClock> SetClockAsync(TimeSpan offset, CancellationToken ct)
     {
-        var connection = LanSettingsConnection();
         await clockWrite.WaitAsync(ct);
         try
         {
+            var connection = Connected();
             return await CameraClockProtocol.SetAsync(connection.Endpoint, config.Port,
-                (uint)config.DeviceId, connection.Ticket, offset, ct);
+                (uint)config.DeviceId, connection.Ticket, offset, ct, ClockRelayLogin);
         }
         finally { clockWrite.Release(); }
     }

@@ -244,3 +244,59 @@ try
 catch (InvalidDataException ex) when (ex.Message.Contains("did not report the requested UTC offset")) { }
 await rejected;
 Console.WriteLine("Camera clock half-hour verification passed");
+
+// The relay's legacy clock envelope has different command IDs, password
+// placement and reply offsets from the ticketed local commands.
+var relayLogin = new CameraClockProtocol.RelayLogin("fixture-user", "fixture-key");
+async Task ServeRelayClock()
+{
+    byte[]? update = null;
+    foreach (int command in new[] { 115, 116, 115 })
+    {
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        var stream = peer.GetStream();
+        var packet = new byte[256];
+        await stream.ReadExactlyAsync(packet, ct);
+        Check(Get(packet, 0) == (uint)command && Get(packet, 4) == 1011 && Get(packet, 58) == (uint)port
+            && Encoding.ASCII.GetString(packet, 8, 18) == "12345678.nvdvr.net"
+            && Encoding.ASCII.GetString(packet, 62, 12) == "fixture-user", "relay clock route");
+        Check(packet.AsSpan(94, 4).SequenceEqual(new byte[] {0x7f, 0x6f, 0x5f, 0x64}), "relay clock authentication marker");
+        Check(Get(packet, command == 115 ? 126 : 162) == 12345678, "relay clock device field");
+        using var aes = System.Security.Cryptography.Aes.Create();
+        aes.Key = packet[98..114];
+        int tail = command == 115 ? 130 : 170;
+        var ciphertext = packet[114..126].Concat(packet[tail..(tail + 20)]).ToArray();
+        var wrapped = aes.DecryptEcb(ciphertext, System.Security.Cryptography.PaddingMode.PKCS7);
+        aes.Key = "macrovideo+*#!^@"u8.ToArray();
+        Check(aes.DecryptEcb(wrapped, System.Security.Cryptography.PaddingMode.PKCS7)
+            .AsSpan().SequenceEqual("fixture-key"u8), "relay clock encrypted password");
+
+        var result = new byte[command == 115 ? 51 : 12];
+        Put(result, 0, (uint)command + 100);
+        Put(result, 4, 1001);
+        if (command == 116)
+        {
+            Check(Get(packet, 126) == 3 && Get(packet, 166) == 10
+                && packet[250] == 30 && packet[251] == 24, "relay clock half-hour write");
+            update = packet;
+        }
+        else
+        {
+            Put(result, 8, 3);
+            Put(result, 44, update == null ? 9u : 10u);
+            result[48] = 1;
+            result[49] = 30;
+            result[50] = 24;
+            if (update == null) "2026-12-17 15:00:00"u8.CopyTo(result.AsSpan(12));
+            else update.AsSpan(130, 32).CopyTo(result.AsSpan(12));
+        }
+        await stream.WriteAsync(result.AsMemory(0, 7), ct);
+        await stream.WriteAsync(result.AsMemory(7), ct);
+    }
+}
+
+var relayServer = ServeRelayClock();
+var relayClock = await CameraClockProtocol.SetAsync("127.0.0.1", port, 12345678, 42, TimeSpan.FromMinutes(630), ct, relayLogin);
+await relayServer;
+Check(relayClock.ZoneEnabled && relayClock.OffsetMinutes == 630, "relay clock read-back");
+Console.WriteLine("Relay clock half-hour verification passed");

@@ -668,7 +668,7 @@
         method,
         headers: { 'X-V380-Settings': '1', 'Content-Type': 'application/json' },
         body: payload === undefined ? undefined : JSON.stringify(payload),
-        signal: AbortSignal.timeout(21000)
+        signal: AbortSignal.timeout(30000)
       });
       const result = await res.json();
       if (!res.ok) throw new Error(result.detail || 'Camera did not respond.');
@@ -734,8 +734,8 @@
     }
 
     if (cfg.remote) {
-      read.disabled = powerButton.disabled = true;
-      $('clockStatus').textContent = 'Open this camera’s local Wi-Fi entry to read or set its clock.';
+      powerButton.disabled = true;
+      $('clockStatus').textContent = 'Read the clock and stored offset via the V380 relay.';
       $('powerMessage').textContent = 'Open the local Wi-Fi entry to query charging status.';
     }
     read.onclick = () => loadClock(false);

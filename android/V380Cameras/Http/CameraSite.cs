@@ -227,7 +227,7 @@ public sealed class CameraSite : IAsyncDisposable
         string kind = request.Path == "/api/camera-power" ? "Power" : "Clock";
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(19));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(28));
             if (kind == "Power")
             {
                 await response.SendJsonAsync(JsonSerializer.Serialize(await session.RefreshPowerAsync(timeout.Token)));
