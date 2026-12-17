@@ -49,6 +49,6 @@ jobs:
           unzip -tq V380Cameras-unsigned.ipa
       - uses: actions/upload-artifact@v7
         with:
-          name: V380Cameras-ios-arm64-unsigned
+          archive: false
           path: V380Cameras-unsigned.ipa
           if-no-files-found: error

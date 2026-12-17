@@ -10,7 +10,9 @@
     <ApplicationTitle>V380 Cameras</ApplicationTitle>
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
-    <TrimMode>copy</TrimMode>
+    <!-- Keep application metadata for JSON, trim unused platform code. -->
+    <TrimMode>partial</TrimMode>
+    <MtouchUseLlvm>false</MtouchUseLlvm>
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <SharedRoot>../android/V380Cameras</SharedRoot>
   </PropertyGroup>

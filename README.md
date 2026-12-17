@@ -27,7 +27,7 @@ A 100% local, privacy-respecting client for V380-compatible smart IP cameras. Re
 Every push starts [Build unsigned iPhone IPA](.github/workflows/build-ios.yml) on a GitHub-hosted macOS runner. You can also run it manually from Actions. GitHub needs no Apple account, signing certificate, provisioning profile or signing secrets.
 
 1. Open **Actions → Build unsigned iPhone IPA** and select the successful run for your commit.
-2. Under **Artifacts**, download **V380Cameras-ios-arm64-unsigned**. Extract the outer ZIP to get `V380Cameras-unsigned.ipa`.
+2. Under **Artifacts**, download `V380Cameras-unsigned.ipa` directly.
 3. Sign the IPA with your iPhone signing tool and install on an ARM64 iPhone running iOS 16 or newer. Keep the same signing identity and bundle ID across updates for access to the Keychain encryption key. The default bundle ID is `local.v380.cameras`.
 4. Connect to the camera’s LAN and allow **Local Network** access. Add the camera using its local IP, numeric device ID and camera credentials. The client uses TCP port 8800. Start with Standard quality and verify that the picture updates. Try HD next.
 5. Open **Recordings** and select a date according to the camera clock. Start with a short event, then try a longer event and seek across the first ten seconds to check multi-chunk playback.
