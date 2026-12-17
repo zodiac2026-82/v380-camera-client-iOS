@@ -165,7 +165,12 @@ internal sealed class ClipWriter : IDisposable
     private readonly AVAssetWriter writer;
     private readonly AVAssetWriterInput input;
 
-    public ClipWriter(string path, byte[] keyFrame, bool hevc)
+    private readonly AVAssetWriterInput? audio;
+    private readonly AVAudioFormat? pcm;
+    private long nextSample;
+    private bool audioFinished;
+
+    public ClipWriter(string path, byte[] keyFrame, bool hevc, bool withAudio = false)
     {
         format = new VideoFormat(keyFrame, hevc);
         writer = AVAssetWriter.FromUrl(NSUrl.FromFilename(path), "public.mpeg-4", out var error)
@@ -173,6 +178,16 @@ internal sealed class ClipWriter : IDisposable
         input = AVAssetWriterInput.Create("vide", (AVVideoSettingsCompressed?)null, format.Description);
         if (!writer.CanAddInput(input)) throw new InvalidOperationException("Unsupported SD video format");
         writer.AddInput(input);
+        if (withAudio)
+        {
+            pcm = new AVAudioFormat(AVAudioCommonFormat.PCMInt16, ImaAdpcm.SampleRate, 1, true);
+            audio = AVAssetWriterInput.Create("soun", new AudioSettings {
+                Format = AudioToolbox.AudioFormatType.MPEG4AAC,
+                SampleRate = ImaAdpcm.SampleRate, NumberChannels = 1, EncoderBitRate = 24000
+            }, pcm.FormatDescription);
+            if (!writer.CanAddInput(audio)) throw new InvalidOperationException("AAC export unavailable");
+            writer.AddInput(audio);
+        }
         if (!writer.StartWriting()) throw Failure();
         writer.StartSessionAtSourceTime(CMTime.Zero);
     }
@@ -181,18 +196,51 @@ internal sealed class ClipWriter : IDisposable
 
     public async Task AppendAsync(byte[] frame, bool key, long milliseconds, CancellationToken ct)
     {
-        var deadline = Environment.TickCount64 + 10000;
-        while (!input.ReadyForMoreMediaData)
-        {
-            if (writer.Status != AVAssetWriterStatus.Writing || Environment.TickCount64 >= deadline) throw Failure();
-            await Task.Delay(10, ct);
-        }
+        if (milliseconds > 1500 && nextSample == 0) EndAudio();
+        await ReadyAsync(input, ct);
         using var sample = format.Sample(frame, key, milliseconds);
         if (!input.AppendSampleBuffer(sample)) throw Failure();
     }
 
+    private async Task ReadyAsync(AVAssetWriterInput track, CancellationToken ct)
+    {
+        var deadline = Environment.TickCount64 + 10000;
+        while (!track.ReadyForMoreMediaData)
+        {
+            if (writer.Status != AVAssetWriterStatus.Writing || Environment.TickCount64 >= deadline) throw Failure();
+            await Task.Delay(10, ct);
+        }
+    }
+
+    public async Task AppendAudioAsync(byte[] bytes, long ms, CancellationToken ct)
+    {
+        if (audio == null || pcm is null || audioFinished) return;
+        await ReadyAsync(audio, ct);
+        const int rate = ImaAdpcm.SampleRate;
+        long at = Math.Max(0, ms * rate / 1000);
+        if (nextSample == 0 || Math.Abs(at - nextSample) > rate / 4)
+            nextSample = Math.Max(nextSample, at);
+        using var block = CMBlockBuffer.FromMemoryBlock(bytes, 0, CMBlockBufferFlags.AssureMemoryNow, out var error)
+            ?? throw new InvalidOperationException($"PCM buffer: {error}");
+        var timing = new CMSampleTimingInfo {
+            PresentationTimeStamp = new CMTime(nextSample, rate),
+            DecodeTimeStamp = CMTime.Invalid, Duration = new CMTime(1, rate)
+        };
+        using var sample = CMSampleBuffer.CreateReady(block, pcm.FormatDescription, bytes.Length / 2,
+            [timing], [2], out var status) ?? throw new InvalidOperationException($"PCM sample: {status}");
+        if (!audio.AppendSampleBuffer(sample)) throw Failure();
+        nextSample += bytes.Length / 2;
+    }
+
+    private void EndAudio()
+    {
+        if (!audioFinished) audio?.MarkAsFinished();
+        audioFinished = true;
+    }
+
     public async Task FinishAsync()
     {
+        EndAudio();
         input.MarkAsFinished();
         await writer.FinishWritingAsync();
         if (writer.Status != AVAssetWriterStatus.Completed) throw Failure();
@@ -201,6 +249,8 @@ internal sealed class ClipWriter : IDisposable
     public void Dispose()
     {
         if (writer.Status == AVAssetWriterStatus.Writing) writer.CancelWriting();
+        audio?.Dispose();
+        pcm?.Dispose();
         input.Dispose();
         writer.Dispose();
         format.Dispose();

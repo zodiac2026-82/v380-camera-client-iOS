@@ -136,15 +136,17 @@
     $('soundBtn').setAttribute('aria-pressed', String(playing));
     $('soundBtn2').textContent = playing ? 'Stop' : 'Play';
   }
+  function stopLiveSound() {
+    if (!audio.hasAttribute('src')) return;
+    // Drop the source so the transcoder stops instead of buffering forever.
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    renderSound();
+  }
   async function toggleSound() {
-    if (!audio.paused) {
-      // Drop the source so the transcoder stops instead of buffering forever.
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-      renderSound();
-      return;
-    }
+    if (!audio.paused) return stopLiveSound();
+    nativePlayer?.suspend();
     // WAV keeps the desktop and app builds on one code path; the app expands
     // the camera's A-law into PCM instead of running ffmpeg.
     audio.src = '/audio.wav?t=' + Date.now();
@@ -253,7 +255,7 @@
   const player = $('player');
   const video = $('clipVideo');
   const playerSave = $('playerSave');
-  const nativePlayer = cfg.framePlayback ? createRecordingPlayer() : null;
+  const nativePlayer = cfg.framePlayback ? createRecordingPlayer(stopLiveSound) : null;
   let playingTile = null;
 
   function dateInput(date) {
@@ -313,6 +315,25 @@
 
   $('closePlayer').addEventListener('click', stopPlayback);
 
+  // TFV2 reports the recording trigger, without a person classification.
+  const triggers = new Map([
+    [1, ['Normal', 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l4 2']],
+    [2, ['Motion', 'M2 7h6M2 12h4M2 17h6M15 5l7 7-7 7M9 5l7 7-7 7']],
+    [3, ['Alarm', 'M4 20h16M6 17v-5a6 6 0 0 1 12 0v5zM12 1v2M3 4l2 2M21 4l-2 2']]
+  ]);
+  function triggerName(type) {
+    return triggers.get(type)?.[0] || 'Type ' + type;
+  }
+  function eventBadge(type) {
+    const badge = document.createElement('span');
+    badge.className = 'event-badge ' + (type === 3 ? 'alarm' : triggers.has(type) ? 'blue' : '');
+    badge.setAttribute('aria-hidden', 'true');
+    const path = triggers.get(type)?.[1];
+    if (path) badge.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+    else badge.textContent = '?';
+    return badge;
+  }
+
   function tile(clip) {
     const cell = document.createElement('div');
     cell.className = 'clip-cell';
@@ -327,6 +348,10 @@
     glyph.className = 'glyph';
     glyph.textContent = '\u25B6\uFE0E';
     button.append(glyph, duration);
+    if (Number.isInteger(clip.EventType)) {
+      button.append(eventBadge(clip.EventType));
+      button.setAttribute('aria-label', button.getAttribute('aria-label') + ', ' + triggerName(clip.EventType));
+    }
     nativePlayer?.add(button, clip);
     button.addEventListener('click', () => playClip(clip, button));
     const time = document.createElement('span');
@@ -341,6 +366,7 @@
     stopPlayback();
     nativePlayer?.clear();
     clipList.replaceChildren();
+    $('eventLegend').replaceChildren();
     clipStatus.textContent = 'Searching the camera card…';
     try {
       const res = await fetch('/api/recordings?date=' + encodeURIComponent(clipDate.value), { signal: AbortSignal.timeout(40000) });
@@ -351,6 +377,14 @@
         ? clips.length + (clips.length === 1 ? ' clip' : ' clips') + '. Times use the camera clock.'
         : 'No event clips on that date.';
 
+      const counts = new Map();
+      for (const { EventType: type } of clips)
+        if (Number.isInteger(type)) counts.set(type, (counts.get(type) || 0) + 1);
+      for (const [type, count] of [...counts].sort(([a], [b]) => a - b)) {
+        const item = document.createElement('span');
+        item.append(eventBadge(type), triggerName(type) + ' · ' + count);
+        $('eventLegend').append(item);
+      }
       const groups = new Map();
       for (const clip of clips) {
         const hour = Number(clip.StartLocal.slice(11, 13));

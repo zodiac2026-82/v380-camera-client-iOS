@@ -113,6 +113,11 @@ public sealed class CameraSite : IAsyncDisposable
     private async Task HandlePostAsync(HttpRequest request, HttpResponse response, string path)
     {
 #if IOS
+        if (path == "/api/save-recording" && request.Header("X-V380-Save") == "1")
+        {
+            await ClipAsync(request, response);
+            return;
+        }
         if (path == "/api/stop-recording")
         {
             session.StopRecording(request.QueryValue("request"));
@@ -305,7 +310,7 @@ public sealed class CameraSite : IAsyncDisposable
         }
 
 #if IOS
-        if (request.Path is "/api/frames" or "/api/thumbnail")
+        if (request.Path is "/api/frames" or "/api/thumbnail" or "/api/save-recording")
         {
             var token = request.QueryValue("request");
             if (string.IsNullOrEmpty(token) || token.Length > 64 ||
@@ -316,7 +321,7 @@ public sealed class CameraSite : IAsyncDisposable
                 return;
             }
             await session.PlayRecordingAsync(response, token, segmentId, startRaw, duration, offset,
-                request.Path == "/api/thumbnail");
+                request.Path == "/api/thumbnail", request.Path == "/api/save-recording");
             return;
         }
 #endif

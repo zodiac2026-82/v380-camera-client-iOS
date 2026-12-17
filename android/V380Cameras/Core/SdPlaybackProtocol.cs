@@ -16,11 +16,12 @@ public sealed record SdPlaybackFrame(ushort Type, ushort Width, ushort Height, u
 {
     public const ushort VideoKeyFrame = 50;
     public const ushort VideoDeltaFrame = 51;
+    public const ushort AudioPcm = 21;
     public const ushort AudioAdpcm = 22;
 
     public bool IsKey => Type is 0 or 40 or 50 or 52;
     public bool IsVideo => IsKey || Type is 1 or 41 or 51 or 53;
-    public bool IsAudio => Type == AudioAdpcm;
+    public bool IsAudio => Type is AudioPcm or AudioAdpcm or 24 or 25 or 26;
 }
 
 /// <summary>
@@ -290,52 +291,75 @@ public static class ImaAdpcm
         -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
     };
 
-    /// <summary>Decodes one 256-byte IMA block into 505 little-endian PCM samples.</summary>
+    public static bool HasHeader(ReadOnlySpan<byte> block) =>
+        block.Length >= 4 && block[2] <= 88 && block[3] == 0;
+
     public static byte[] DecodeBlock(ReadOnlySpan<byte> block)
     {
-        if (block.Length < 4) return Array.Empty<byte>();
+        if (!HasHeader(block)) return Array.Empty<byte>();
+        var decoder = new Decoder();
+        var samples = new byte[2 + 4 * (block.Length - 4)];
+        decoder.Decode(block, samples, true);
+        return samples;
+    }
 
-        int predictor = BinaryPrimitives.ReadInt16LittleEndian(block);
-        int index = block[2];
-        if (index > 88) index = 88;
+    // Older SD streams carry state between packets (high nibble first).
+    // WAV blocks restart from the predictor in each header (low nibble first).
+    public sealed class Decoder
+    {
+        private int predictor, index;
 
-        var pcm = new byte[BlockSamples * 2];
-        int write = 0;
-
-        void Emit(int sample)
+        public byte[] DecodePacket(byte[] data, bool blocks)
         {
-            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(write), (short)sample);
-            write += 2;
+            if (!blocks)
+            {
+                var samples = new byte[data.Length * 4];
+                Decode(data, samples, false);
+                return samples;
+            }
+            int count = (data.Length + BlockBytes - 1) / BlockBytes;
+            if (data.Length % BlockBytes is > 0 and < 4) return Array.Empty<byte>();
+            // One predictor plus two samples per byte after each header.
+            int samplesPerPacket = count + (data.Length - count * 4) * 2;
+            var pcm = new byte[2 * samplesPerPacket];
+            for (int i = 0; i < count; i++)
+            {
+                var block = data.AsSpan(i * BlockBytes, Math.Min(BlockBytes, data.Length - i * BlockBytes));
+                if (!HasHeader(block)) return Array.Empty<byte>();
+                Decode(block, pcm.AsSpan(i * BlockSamples * 2), true);
+            }
+            return pcm;
         }
 
-        // The block header's predictor is the first output sample.
-        Emit(predictor);
-
-        for (int i = 4; i < block.Length && write < pcm.Length; i++)
+        internal void Decode(ReadOnlySpan<byte> data, Span<byte> pcm, bool block)
         {
-            int value = block[i];
-            for (int half = 0; half < 2 && write < pcm.Length; half++)
+            if (block)
             {
-                int nibble = half == 0 ? value & 0x0f : value >> 4;
-                int step = StepTable[index];
-                int diff = step >> 3;
-                if ((nibble & 1) != 0) diff += step >> 2;
-                if ((nibble & 2) != 0) diff += step >> 1;
-                if ((nibble & 4) != 0) diff += step;
-
-                predictor = (nibble & 8) != 0 ? predictor - diff : predictor + diff;
-                if (predictor > short.MaxValue) predictor = short.MaxValue;
-                else if (predictor < short.MinValue) predictor = short.MinValue;
-
-                index += IndexTable[nibble];
-                if (index < 0) index = 0;
-                else if (index > 88) index = 88;
-
-                Emit(predictor);
+                predictor = BinaryPrimitives.ReadInt16LittleEndian(data);
+                index = data[2];
+                data[..2].CopyTo(pcm);
+                data = data[4..];
+                pcm = pcm[2..];
+            }
+            foreach (byte value in data)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(pcm, Sample(block ? value & 15 : value >> 4));
+                BinaryPrimitives.WriteInt16LittleEndian(pcm[2..], Sample(block ? value >> 4 : value & 15));
+                pcm = pcm[4..];
             }
         }
 
-        return pcm;
+        private short Sample(int nibble)
+        {
+            int step = StepTable[index];
+            int diff = step >> 3;
+            if ((nibble & 1) != 0) diff += step >> 2;
+            if ((nibble & 2) != 0) diff += step >> 1;
+            if ((nibble & 4) != 0) diff += step;
+            predictor = Math.Clamp(predictor + ((nibble & 8) != 0 ? -diff : diff), short.MinValue, short.MaxValue);
+            index = Math.Clamp(index + IndexTable[nibble], 0, 88);
+            return (short)predictor;
+        }
     }
 }
 

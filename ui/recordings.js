@@ -1,5 +1,58 @@
 // Native SD playback. Only iOS advertises framePlayback in the camera config.
-function createRecordingPlayer() {
+function createRecordingPlayer(stopLiveSound) {
+  const sound = document.getElementById('recordingSound');
+  const sources = new Set();
+  let context, muted = false, nextTime = 0, packets = 0, issue = '';
+
+  function flushSound() {
+    for (const source of sources) source.stop();
+    sources.clear();
+    nextTime = 0;
+  }
+
+  // Start Web Audio inside the tap handler, before awaiting the camera.
+  function enableSound() {
+    if (muted) return;
+    issue = '';
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+    try {
+      context ??= new (window.AudioContext || window.webkitAudioContext)();
+      context.resume().catch(error => { issue = error.name; });
+    } catch (error) { issue = error.name; }
+  }
+
+  sound.onclick = () => {
+    muted = !muted;
+    sound.setAttribute('aria-pressed', String(muted));
+    if (muted) flushSound();
+    else if (active) enableSound();
+  };
+
+  function playSound(bytes, time) {
+    packets++;
+    if (muted || !context || bytes.length % 2) return;
+    try {
+      const pcm = new DataView(bytes.buffer);
+      const buffer = context.createBuffer(1, bytes.length / 2, 8000);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
+      // Keep adjacent blocks gapless. Re-anchor after a stall or relay burst.
+      const now = context.currentTime;
+      const target = now + 0.12 + Math.max(-0.1, Math.min(0.2, time - position));
+      if (nextTime < now || Math.abs(nextTime - target) > 0.45) {
+        flushSound();
+        nextTime = target;
+      }
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.onended = () => sources.delete(source);
+      source.start(nextTime);
+      sources.add(source);
+      nextTime += buffer.duration;
+    } catch (error) { issue = error.name; }
+  }
+
   const $ = id => document.getElementById(id);
   const canvas = $('recordingImage');
   const ctx = canvas.getContext('2d');
@@ -7,6 +60,8 @@ function createRecordingPlayer() {
   const toggle = $('recordingToggle');
   const status = $('recordingStatus');
   const spinner = $('recordingWait');
+  const save = $('recordingSave');
+  save.hidden = false;
   const previews = new Map();
   let active, preview, selected, position = 0, dragging = false;
   let stallTimer, deadline, firstPicture = '';
@@ -27,9 +82,14 @@ function createRecordingPlayer() {
     const request = crypto.getRandomValues(new Uint32Array(3)).join('-');
     const query = new URLSearchParams({ request, id: clip.Id, start: clip.StartRaw,
       duration: clip.DurationSeconds, offset });
+    const saving = mode === 'save-recording';
     return {
+      saving,
       async fetch() {
-        const res = await fetch('/api/' + mode + '?' + query, { signal: controller.signal, cache: 'no-store' });
+        const res = await fetch('/api/' + mode + '?' + query, {
+          signal: controller.signal, cache: 'no-store',
+          ...(saving ? { method: 'POST', headers: { 'X-V380-Save': '1' } } : {})
+        });
         if (!res.ok) throw new Error(await res.text() || 'Camera unavailable');
         return res;
       },
@@ -109,6 +169,7 @@ function createRecordingPlayer() {
   }
 
   function pause(message = 'Paused') {
+    flushSound();
     active?.cancel();
     active = null;
     clearTimeout(stallTimer);
@@ -116,7 +177,43 @@ function createRecordingPlayer() {
     spinner.hidden = true;
     status.textContent = message;
     toggle.textContent = 'Play';
+    save.textContent = 'Save';
+    toggle.disabled = seek.disabled = false;
   }
+
+  save.onclick = async () => {
+    if (active?.saving) return pause('Download cancelled.');
+    pause('Keep the app open until the download finishes.');
+    const job = active = begin(selected.clip, 'save-recording', 0);
+    toggle.disabled = seek.disabled = true;
+    save.textContent = 'Cancel';
+    waiting('Downloading…');
+    try {
+      const response = await job.fetch();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = '';
+      while (active === job) {
+        const { value, done } = await reader.read();
+        if (active !== job) return;
+        if (done) throw new Error('Download interrupted. Tap Save to retry.');
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          if (line.startsWith('error ')) throw new Error(line.slice(6));
+          if (line.startsWith('saved ')) {
+            active = null;
+            pause('Saved to Files → On My iPhone → V380 Cameras → ' + line.slice(6));
+            return;
+          }
+          if (/^\d+$/.test(line)) waiting('Downloading · ' + line + '%');
+        }
+      }
+    } catch (error) {
+      if (active === job) pause(error.message);
+    }
+  };
 
   function armTimeout(job, loading = false) {
     clearTimeout(stallTimer);
@@ -149,6 +246,9 @@ function createRecordingPlayer() {
 
   async function play() {
     pause('');
+    stopLiveSound();
+    enableSound();
+    packets = 0;
     const start = performance.now();
     if (position >= Number(seek.max)) position = 0;
     const job = active = begin(selected.clip, 'frames', Math.floor(position));
@@ -161,7 +261,8 @@ function createRecordingPlayer() {
       const read = frameReader(response.body.getReader());
       while (active === job) {
         const header = new DataView((await read(8)).buffer);
-        const length = header.getUint32(0, true);
+        const tag = header.getUint32(0, true);
+        const length = tag & 0x7fffffff;
         if (active !== job) return;
         if (!length) {
           active = null;
@@ -171,6 +272,11 @@ function createRecordingPlayer() {
         }
         if (length > 8000000) throw new Error('Invalid recording image');
         const bytes = await read(length);
+        if (active !== job) return;
+        if (tag & 0x80000000) {
+          playSound(bytes, header.getUint32(4, true) / 1000);
+          continue;
+        }
         const image = new Image();
         const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
         try {
@@ -213,13 +319,14 @@ function createRecordingPlayer() {
   };
   function suspend() {
     cancelPreview();
-    if (active) pause();
+    if (active) pause(active.saving ? 'Download cancelled.' : 'Paused');
   }
   document.addEventListener('visibilitychange', () => document.hidden ? suspend() : pump());
   window.addEventListener('pagehide', suspend);
   return {
     add, clear, suspend, pump,
-    report: () => firstPicture,
+    report: () => selected ? [firstPicture, 'SD event type ' + selected.clip.EventType,
+      'SD audio · ' + packets + ' packets · ' + (muted ? 'muted' : issue || context?.state || 'unavailable')].join('\n') : firstPicture,
     close() { pause(''); selected = null; dragging = false; setTimeout(pump, 300); },
     open(tile) {
       cancelPreview();

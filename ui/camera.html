@@ -78,10 +78,12 @@
         <button class="step" id="findClips" type="button" aria-label="Reload recordings">&#8635;</button>
       </div>
       <p class="hint" id="clipStatus">Event clips are read from the camera card.</p>
+      <div id="eventLegend"></div>
       <div class="player" id="player" hidden>
         <div class="player-head">
           <span id="playerTitle">Clip</span>
           <span style="display:flex;gap:8px">
+            <button class="btn ghost" id="recordingSave" type="button" hidden style="min-height:32px;padding:0 12px">Save</button>
             <a class="btn ghost" id="playerSave" download style="min-height:32px;padding:0 12px">Save</a>
             <button class="btn ghost" id="closePlayer" type="button" style="min-height:32px;padding:0 12px">Close</button>
           </span>
@@ -98,6 +100,13 @@
             <button type="button" class="btn" id="recordingToggle">Play</button>
             <input type="range" min="0" step="1" value="0" id="recordingSeek" aria-label="Seek recording">
             <span id="recordingTime"></span>
+            <button type="button" class="btn" id="recordingSound" aria-label="Mute recording" aria-pressed="false">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M3 9h4l5-4v14l-5-4H3z"/>
+                <path class="waves" d="M15 8q4 4 0 8M18 5q7 7 0 14"/>
+                <path class="cross" d="M16 9l6 6m0-6-6 6"/>
+              </svg>
+            </button>
           </div>
           <div class="hint" id="recordingStatus" role="status"></div>
         </div>

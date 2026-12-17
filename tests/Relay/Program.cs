@@ -103,11 +103,18 @@ async Task Serve(bool cloud)
     media[35 + prefix] = 1;
     await stream.WriteAsync(media.AsMemory(0, 11), ct);
     await stream.WriteAsync(media.AsMemory(11), ct);
+    var audio = new byte[286];
+    audio[0] = 0x7f;
+    Put(audio, 4, 278);
+    audio[12] = 22;
+    Put(audio, 26, 256);
+    audio[34] = 0x21;
+    await stream.WriteAsync(audio, ct);
     if (cloud)
     {
         await stream.WriteAsync(new byte[] {0x6f, 7, 0, 0, 0, 0, 0, 0}, ct);
         await stream.ReadExactlyAsync(header, ct);
-        Check(header[4] == 2 && header[5] == 7 && Get(header, 8) == 1 && header[23] == 200, "relay ack");
+        Check(header[4] == 2 && header[5] == 7 && Get(header, 8) == 2 && header[23] == 201, "relay ack");
         await stream.WriteAsync(new byte[] {0xef, 0, 0, 0, 0, 0, 0, 0}, ct);
     }
 }
@@ -124,16 +131,33 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     var clip = list.Recordings.Single();
     await using var session = await SdPlaybackSession.OpenAsync(camera.Endpoint, port, 12345678, camera.Ticket,
         clip.Id, clip.StartRaw, ct, source == SourceStream.Cloud ? camera.DecodeRecording : null);
+    Check(clip.EventType == 3, "SD alarm trigger");
+    var decoder = new ImaAdpcm.Decoder();
     int count = 0;
     await foreach (var frame in session.ReadFramesAsync(ct))
     {
+        if (frame.IsAudio)
+        {
+            var pcm = camera.DecodeRecordingAudio(frame, decoder);
+            Check(pcm.Length == 1010 && pcm.Take(6).SequenceEqual(new byte[] {0,0,1,0,4,0}), "SD block audio");
+            count++;
+            continue;
+        }
         Check(frame.IsKey && frame.Data.Length == 6, "playback keyframe");
         count++;
     }
-    Check(count == 1, "playback frame count");
+    Check(count == 2, "playback frame count");
+    Check(camera.DecodeRecordingAudio(new(21,0,0,0,[1,2]), decoder).SequenceEqual(new byte[] {1,2}), "PCM16");
+    Check(camera.DecodeRecordingAudio(new(24,0,0,0,[1,2]), decoder).Length == 0, "unsupported audio");
     await server;
     Console.WriteLine($"{source} passed");
 }
+
+var raw = new ImaAdpcm.Decoder();
+Check(raw.DecodePacket([0x21], false).SequenceEqual(new byte[] {3,0,4,0}), "raw nibble order");
+Check(raw.DecodePacket([0x11], false).SequenceEqual(new byte[] {5,0,6,0}), "raw continuity");
+Check(raw.DecodePacket([0,0,89,0], true).Length == 0, "invalid step");
+Check(raw.DecodePacket(new byte[512], true).Length == 2020, "two ADPCM blocks");
 
 var trace = new ConnectionTrace();
 trace.Begin(true, true);

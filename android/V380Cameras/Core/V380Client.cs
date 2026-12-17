@@ -948,6 +948,21 @@ namespace V380Decoder.src
                     dec.TransformBlock(data, offset + i * 16, 16, data, offset + i * 16);
         }
 
+        internal byte[] DecodeRecordingAudio(SdPlaybackFrame frame, ImaAdpcm.Decoder decoder)
+        {
+            var data = frame.Data;
+            if (data.Length == 0 || data.Length > 65536 ||
+                frame.Type is not (SdPlaybackFrame.AudioPcm or SdPlaybackFrame.AudioAdpcm))
+                return Array.Empty<byte>();
+
+            bool plainBlock = frame.Type == SdPlaybackFrame.AudioAdpcm &&
+                data.Length % ImaAdpcm.BlockBytes == 0 && ImaAdpcm.HasHeader(data);
+            if (deviceVersion > 30 && !plainBlock) DecryptAudioFrame(data, data.Length);
+            if (frame.Type == SdPlaybackFrame.AudioPcm)
+                return data.Length % 2 == 0 ? data : Array.Empty<byte>();
+            return decoder.DecodePacket(data, deviceVersion > 30 || plainBlock);
+        }
+
         private void DecryptAudioFrame(byte[] data, int length)
         {
             int alignedSize = (length / 16) * 16;
