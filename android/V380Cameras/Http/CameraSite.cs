@@ -160,6 +160,7 @@ public sealed class CameraSite : IAsyncDisposable
             id = config.Id,
             name = config.Name,
             host = config.Host,
+            remote = config.Remote,
             deviceId = config.DeviceId,
             webPort = config.Port,
             quality = config.Quality,

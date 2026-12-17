@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="/ui/icons/icon-192.png">
 <link rel="stylesheet" href="/ui/style.css">
 </head>
-<body class="home">
+<body class="home" data-relay="disabled">
 <header class="topbar">
   <div class="titles">
     <h1>Cameras</h1>
@@ -35,6 +35,15 @@
   <p class="hint">Use the same device ID and credentials you use in the phone app. Firmware support varies by model.</p>
   <form method="post" action="/add" id="addForm" class="cam-form">
     <div class="field"><label for="f-name">Name</label><input id="f-name" name="name" required maxlength="80" placeholder="Front door"></div>
+    <div hidden id="f-connection">
+      <div class="field"><label for="f-remote">Connection</label>
+        <select id="f-remote" name="remote">
+          <option value="no">Local network</option>
+          <option value="yes">Remote via V380 · experimental</option>
+        </select>
+      </div>
+      <p class="hint" hidden id="f-warning">Uses V380 servers even on Wi-Fi. The device ID travels over HTTP. An attacker on the network could redirect login and capture camera credentials. Use a unique camera password. Remote playback and wake-up are unverified.</p>
+    </div>
     <div class="field"><label for="f-host">IP address</label><input id="f-host" name="host" required inputmode="decimal" placeholder="192.168.1.50"></div>
     <div class="field"><label for="f-device">Device ID</label><input id="f-device" name="deviceId" type="number" min="1" required placeholder="12345678"></div>
     <div class="field"><label for="f-user">Username</label><input id="f-user" name="username" required autocomplete="username"></div>
@@ -70,6 +79,15 @@
   <form method="post" action="/edit" id="editForm" class="cam-form">
     <input type="hidden" name="id" id="e-id">
     <div class="field"><label for="e-name">Name</label><input id="e-name" name="name" required maxlength="80"></div>
+    <div hidden id="e-connection">
+      <div class="field"><label for="e-remote">Connection</label>
+        <select id="e-remote" name="remote">
+          <option value="no">Local network</option>
+          <option value="yes">Remote via V380 · experimental</option>
+        </select>
+      </div>
+      <p class="hint" hidden id="e-warning">Uses V380 servers even on Wi-Fi. The device ID travels over HTTP. An attacker on the network could redirect login and capture camera credentials. Use a unique camera password. Remote playback and wake-up are unverified.</p>
+    </div>
     <div class="field"><label for="e-host">IP address</label><input id="e-host" name="host" required inputmode="decimal"></div>
     <div class="field"><label for="e-device">Device ID</label><input id="e-device" name="deviceId" type="number" min="1" required></div>
     <div class="field"><label for="e-user">Username</label><input id="e-user" name="username" required autocomplete="username"></div>

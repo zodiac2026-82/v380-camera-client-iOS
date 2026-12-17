@@ -5,7 +5,7 @@
   document.title = cfg.name;
   $('camName').textContent = cfg.name;
   $('infoName').textContent = cfg.name;
-  $('infoHost').textContent = cfg.host + ' · port ' + cfg.webPort;
+  $('infoHost').textContent = cfg.remote ? 'V380 relay · device ID' : cfg.host + ' · port ' + cfg.webPort;
   $('infoDevice').textContent = cfg.deviceId;
   $('infoQuality').textContent = cfg.quality === 'hd' ? 'Higher resolution' : 'Lower resolution';
   $('homeLink').href = cfg.homeUrl;
@@ -23,7 +23,7 @@
     unsupported: ['Not available', 'bad']
   };
   const capRows = [
-    ['Live view', 'verified'],
+    ['Live view', cfg.remote ? 'unverified' : 'verified'],
     ['Sound (listen)', caps.audioListen],
     ['Light', caps.light],
     ['Pan and tilt', caps.ptz],

@@ -13,6 +13,34 @@
   let current = null;
   let signature = '';
 
+  function updateConnection(prefix) {
+    const remote = $(prefix + '-remote').value === 'yes';
+    const host = $(prefix + '-host');
+    host.required = !remote;
+    host.disabled = remote;
+    host.closest('.field').style.display = remote ? 'none' : '';
+    $(prefix + '-warning').hidden = !remote;
+    const needsPassword = remote && (prefix === 'f' || !current?.remote ||
+      Number($('e-device').value) !== current?.deviceId);
+    const password = $(prefix + '-pass');
+    password.required = needsPassword;
+    if (prefix === 'e') password.placeholder = needsPassword ? 'Re-enter camera password' : 'Unchanged';
+  }
+
+  if (document.body.dataset.relay === 'available') {
+    document.querySelector('main > .hint').textContent =
+      'Local cameras connect directly. Remote cameras use the V380 relay and may consume cellular data.';
+    for (const prefix of ['f', 'e']) {
+      $(prefix + '-connection').hidden = false;
+      $(prefix + '-remote').addEventListener('change', () => updateConnection(prefix));
+      $(prefix + '-device').addEventListener('input', () => updateConnection(prefix));
+    }
+  }
+
+  function endpoint(camera) {
+    return camera.remote ? 'V380 relay' : camera.host;
+  }
+
   function toast(message) {
     toastEl.textContent = message;
     toastEl.classList.add('show');
@@ -55,7 +83,7 @@
     name.textContent = camera.name;
     const host = document.createElement('div');
     host.className = 'host';
-    host.textContent = camera.host + (camera.online ? ' · live' : ' · offline');
+    host.textContent = endpoint(camera) + (camera.online ? ' · live' : ' · offline');
     grow.append(name, host);
     const chevron = document.createElement('span');
     chevron.className = 'hint';
@@ -95,7 +123,7 @@
       status = h ? (h.state || 'not responding') : 'worker not running';
       if (h && h.lastError) status += ' · ' + h.lastError;
     }
-    $('manageHint').textContent = camera.host + ' · device ' + camera.deviceId + ' · ' + status;
+    $('manageHint').textContent = endpoint(camera) + ' · device ' + camera.deviceId + ' · ' + status;
     manageSheet.showModal();
   }
 
@@ -106,10 +134,12 @@
     $('e-id').value = current.id;
     $('e-name').value = current.name;
     $('e-host').value = current.host;
+    $('e-remote').value = current.remote ? 'yes' : 'no';
     $('e-device').value = current.deviceId;
     $('e-user').value = current.username || '';
     $('e-pass').value = '';
     $('e-quality').value = current.quality || 'sd';
+    updateConnection('e');
     manageSheet.close();
     editSheet.showModal();
   });
@@ -139,7 +169,7 @@
     try {
       const res = await fetch('/api/cameras', { cache: 'no-store', signal: AbortSignal.timeout(20000) });
       const data = await res.json();
-      const next = JSON.stringify(data.map(c => [c.id, c.name, c.host, c.deviceId, c.quality, c.online]));
+      const next = JSON.stringify(data.map(c => [c.id, c.name, c.host, c.remote, c.deviceId, c.quality, c.online, c.health?.lastError]));
       // Rebuilding resets the thumbnails, so only redraw when something changed.
       if (next !== signature) {
         signature = next;
@@ -157,7 +187,7 @@
     }
   }
 
-  $('addBtn').addEventListener('click', () => addSheet.showModal());
+  $('addBtn').addEventListener('click', () => { updateConnection('f'); addSheet.showModal(); });
   $('cancelAdd').addEventListener('click', () => addSheet.close());
   $('cancelEdit').addEventListener('click', () => editSheet.close());
 

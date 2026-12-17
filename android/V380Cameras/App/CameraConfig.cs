@@ -12,6 +12,7 @@ public sealed class CameraConfig
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Host { get; set; } = "";
+    public bool Remote { get; set; }
     public int DeviceId { get; set; }
     public string Username { get; set; } = "";
     public string Quality { get; set; } = "sd";
@@ -34,6 +35,7 @@ public sealed class CameraConfig
         Id = Id,
         Name = Name,
         Host = Host,
+        Remote = Remote,
         DeviceId = DeviceId,
         Username = Username,
         Quality = Quality,

@@ -38,7 +38,7 @@ public sealed class ManagerSite
 
         if (path == "/")
         {
-            var html = AssetFiles.ReadUiText("home.html");
+            var html = AssetFiles.ReadUiText("home.html").Replace("data-relay=\"disabled\"", "data-relay=\"available\"");
             if (html.Length == 0) { await response.SendErrorAsync(500, "UI files missing"); return; }
             await response.SendTextAsync(html, 200, "text/html; charset=utf-8");
             return;
@@ -106,11 +106,11 @@ public sealed class ManagerSite
             {
                 cameras.Add(
                     Required(request, "name"),
-                    Required(request, "host"),
+                    request.FormValue("host") ?? "",
                     (int)RequiredNumber(request, "deviceId"),
                     Required(request, "username"),
                     request.FormValue("password") ?? "",
-                    Required(request, "quality"));
+                    Required(request, "quality"), request.FormValue("remote") == "yes");
                 await response.SendRedirectAsync("/");
             }
             catch (Exception)
@@ -127,11 +127,11 @@ public sealed class ManagerSite
                 cameras.Edit(
                     Required(request, "id"),
                     Required(request, "name"),
-                    Required(request, "host"),
+                    request.FormValue("host") ?? "",
                     (int)RequiredNumber(request, "deviceId"),
                     Required(request, "username"),
                     request.FormValue("password") ?? "",
-                    Required(request, "quality"));
+                    Required(request, "quality"), request.FormValue("remote") == "yes");
                 await response.SendRedirectAsync("/");
             }
             catch (Exception)

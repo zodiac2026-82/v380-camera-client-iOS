@@ -54,6 +54,7 @@ namespace V380Decoder.src
 
         /// <summary>Login handle used by the SD-card and alarm command channels.</summary>
         public uint Ticket => authTicket;
+        public string Endpoint => ip;
 
         /// <summary>Stream size reported by the camera at login.</summary>
         public int Width => frameWidth;
@@ -170,7 +171,7 @@ namespace V380Decoder.src
                 sessionId = session;
                 authTicket = ticket;
 
-                Console.Error.WriteLine($"[AUTH] success ticket={authTicket} deviceVersion={deviceVersion}");
+                Console.Error.WriteLine($"[AUTH] success deviceVersion={deviceVersion}");
                 authStream.Close(); authClient.Close();
                 return 1;
             }
@@ -984,12 +985,12 @@ namespace V380Decoder.src
             var deadline = DateTime.Now.AddSeconds(5);
             while (DateTime.Now < deadline)
             {
-                if (s.DataAvailable || tot > 0)
+                if (s.DataAvailable)
                 {
                     int n = s.Read(buf, tot, max - tot);
                     if (n <= 0) break;
                     tot += n;
-                    if (tot >= 16) break;
+                    if (tot >= (max == 256 ? 256 : 16)) break;
                 }
                 else Thread.Sleep(10);
             }

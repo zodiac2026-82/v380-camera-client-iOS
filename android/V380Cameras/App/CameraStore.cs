@@ -102,7 +102,7 @@ public sealed class CameraStore
 
             foreach (var camera in document.Cameras)
             {
-                if (string.IsNullOrWhiteSpace(camera.Id) || string.IsNullOrWhiteSpace(camera.Host))
+                if (string.IsNullOrWhiteSpace(camera.Id) || (!camera.Remote && string.IsNullOrWhiteSpace(camera.Host)))
                     continue;
                 camera.Password = SecretProtector.Unprotect(camera.PasswordSecret);
                 if (camera.Capabilities.Count == 0) camera.Capabilities = CameraConfig.DefaultCapabilities();

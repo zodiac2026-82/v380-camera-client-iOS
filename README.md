@@ -1,12 +1,12 @@
 # V380 Camera Client (iPhone, Android & Local Bridge)
 
-A 100% local, privacy-respecting client for V380-compatible smart IP cameras. Replaces vendor mobile apps with a clean, cloud-free experience: no external accounts, no cloud subscriptions, no telemetry, and zero outbound internet traffic required.
+A local-first client for V380-compatible cameras. Local mode connects directly to the camera. The mobile apps also offer [experimental remote access](#remote-access-by-device-id).
 
 ---
 
 ## Highlights
 
-- **Zero Cloud / 100% Local**: Communicates directly with your cameras over the local network via TCP port 8800.
+- **Local mode**: Communicates directly with your cameras over the local network via TCP port 8800.
 - **Standalone iPhone App** runs the shared camera client and web UI in C# on .NET 10 for iOS. [Download and sign the IPA](#iphone-build-and-installation).
 - **Standalone Android App**: Runs independently on phone or tablet with **no computer required**. Built with modern .NET for Android (C#) using native `MediaCodec` hardware video decoding and Android Keystore AES-GCM credential encryption.
 - **Local Desktop Bridge**: Lightweight Python/C# loopback service for PC browsers (`http://127.0.0.1:8080`) and home server deployments.
@@ -35,6 +35,16 @@ Every push starts [Build unsigned iPhone IPA](.github/workflows/build-ios.yml) o
 The target is a solar-powered V380 Pro running hardware firmware `HwV380BE_WF_20201116` and software `AppV380BE_V1.1.6.5_20231130`. Compatibility with that unit is unverified. The camera must be awake and accepting LAN connections. There is no vendor cloud wake-up service. The camera list keeps live streams open for thumbnails, which can drain a solar camera. Background the app to stop live streams.
 
 The [iOS project](ios/V380Cameras.csproj) links the Android project's C# protocol, session manager, HTTP server and SD retrieval loop, and packages the same `ui/` files for WKWebView. VideoToolbox decodes H.264 and HEVC for live snapshots. AVFoundation writes the compressed SD video to a temporary MP4 without re-encoding. Clips are video-only and must finish loading before playback. WebKit seeks within a local copy. Long events can take roughly their playing time to load and use more memory. The shared exporter accepts 1–600 seconds per request. Native Android media saving is unavailable on iOS.
+
+## Remote access by device ID
+
+On iPhone or Android, open **Add camera → Connection → Remote via V380**. Enter the numeric ID and the camera's own username and unique password. Do not use a cloud account password. You can keep a separate local entry for the same camera. Each active entry streams while the app is open, including on cellular.
+
+**Security and privacy.** This mode sends the device ID to V380's legacy HTTP directory and uses the returned relay for the camera login and media, even on Wi-Fi. The directory response is unauthenticated. An active network attacker could redirect the connection and recover camera credentials or see video. Use local mode if this is unacceptable. Local entries never fall back to the relay. No port forwarding, VPN or home server is required for relay mode.
+
+This is a C# implementation of the device-ID flow described by [V380Decoder](https://github.com/PyanSofyan/V380Decoder), independent of the manufacturer's app and SDK. It uses the existing cloud login and session packet formats. It does not implement a separate solar wake-up command, account binding or P2P hole punching. Service availability, firmware support and forwarding of SD commands over the relay are unverified.
+
+To test, first confirm that the camera is awake and online. Disable phone Wi-Fi, allow cellular data and open the remote entry. Check for moving video, then try **Recordings** with a known event. See the camera's menu for the latest connection error. If a sleeping camera fails, repeat while awake. Run `dotnet run --project tests/Relay` for the offline protocol checks.
 
 ## Screenshots
 

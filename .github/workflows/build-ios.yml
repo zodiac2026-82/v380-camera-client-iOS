@@ -30,6 +30,8 @@ jobs:
           done
           echo "::error::No compatible Xcode 26 installation found"
           exit 1
+      - name: Check LAN and relay protocol against loopback camera
+        run: dotnet run --project tests/Relay
       - name: Install iOS workload
         run: |
           xcodebuild -version

@@ -76,7 +76,7 @@ public sealed class CameraManager : IAsyncDisposable
                 var site = sites.TryGetValue(cfg.Id, out var found) ? found : null;
                 var session = site?.Session;
                 return new CameraSummary(
-                    cfg.Id, cfg.Name, cfg.Host, cfg.DeviceId,
+                    cfg.Id, cfg.Name, cfg.Host, cfg.Remote, cfg.DeviceId,
                     site?.Port ?? 0, cfg.Quality, site?.Url ?? "",
                     cfg.Username,
                     session?.VideoFresh == true,
@@ -107,12 +107,14 @@ public sealed class CameraManager : IAsyncDisposable
         }
     }
 
-    public void Add(string name, string host, int deviceId, string username, string password, string quality)
+    public void Add(string name, string host, int deviceId, string username, string password, string quality, bool remote = false)
     {
-        Validate(name, host, deviceId, quality);
+        if (remote) host = "";
+        Validate(name, host, deviceId, quality, remote);
 
         lock (gate)
         {
+            if (remote && string.IsNullOrEmpty(password)) throw new ArgumentException("Remote login requires a camera password");
             if (store.FindByEndpoint(host.Trim(), deviceId) != null)
                 throw new ArgumentException("Camera already added");
 
@@ -120,6 +122,7 @@ public sealed class CameraManager : IAsyncDisposable
             {
                 Name = name.Trim(),
                 Host = host.Trim(),
+                Remote = remote,
                 DeviceId = deviceId,
                 Username = username,
                 Password = password,
@@ -132,9 +135,10 @@ public sealed class CameraManager : IAsyncDisposable
         }
     }
 
-    public void Edit(string id, string name, string host, int deviceId, string username, string password, string quality)
+    public void Edit(string id, string name, string host, int deviceId, string username, string password, string quality, bool remote = false)
     {
-        Validate(name, host, deviceId, quality);
+        if (remote) host = "";
+        Validate(name, host, deviceId, quality, remote);
 
         lock (gate)
         {
@@ -144,7 +148,10 @@ public sealed class CameraManager : IAsyncDisposable
             if (clash != null && clash.Id != id) throw new ArgumentException("Camera already added");
 
             existing.Name = name.Trim();
+            if (remote && (!existing.Remote || existing.DeviceId != deviceId) && string.IsNullOrEmpty(password))
+                throw new ArgumentException("Re-enter the password for remote access");
             existing.Host = host.Trim();
+            existing.Remote = remote;
             existing.DeviceId = deviceId;
             existing.Username = username;
             existing.Quality = quality;
@@ -189,6 +196,7 @@ public sealed class CameraManager : IAsyncDisposable
             {
                 var running = existing.Session.Config;
                 bool unchanged =
+                    running.Remote == config.Remote &&
                     running.Name == config.Name &&
                     running.Host == config.Host &&
                     running.DeviceId == config.DeviceId &&
@@ -213,11 +221,11 @@ public sealed class CameraManager : IAsyncDisposable
     private static void Forget(Task task) => _ = task.ContinueWith(
         t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
 
-    private static void Validate(string name, string host, int deviceId, string quality)
+    private static void Validate(string name, string host, int deviceId, string quality, bool remote)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 80)
             throw new ArgumentException("A name is required");
-        if (!IPAddress.TryParse(host?.Trim(), out _))
+        if (!remote && !IPAddress.TryParse(host?.Trim(), out _))
             throw new ArgumentException("Enter the camera's IP address");
         if (deviceId < 1)
             throw new ArgumentException("Enter the device ID from the camera label");
@@ -250,6 +258,7 @@ public sealed record CameraSummary(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("host")] string Host,
+    [property: JsonPropertyName("remote")] bool Remote,
     [property: JsonPropertyName("deviceId")] int DeviceId,
     [property: JsonPropertyName("webPort")] int WebPort,
     [property: JsonPropertyName("quality")] string Quality,

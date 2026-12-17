@@ -148,6 +148,7 @@ public sealed class CameraSession : IAsyncDisposable
     private async Task RunAsync(CancellationToken stop)
     {
         int failures = 0;
+        int relayAttempt = 0;
 
         while (!stop.IsCancellationRequested)
         {
@@ -157,12 +158,19 @@ public sealed class CameraSession : IAsyncDisposable
             V380Client? connection = null;
             try
             {
-                SetState("connecting");
+                var host = config.Host;
+                if (config.Remote)
+                {
+                    SetState("finding relay");
+                    host = await RelayDirectory.ResolveAsync(config.DeviceId, relayAttempt++, attempt.Token);
+                }
+                stop.ThrowIfCancellationRequested();
+                SetState(config.Remote ? "connecting via V380" : "connecting");
                 int q = activeQuality >= 0 ? activeQuality : (config.IsHd ? 1 : 0);
                 connection = new V380Client(
-                    config.Host, config.Port, (uint)config.DeviceId,
+                    host, config.Port, (uint)config.DeviceId,
                     config.Username, config.Password,
-                    SourceStream.Lan, OutputMode.Video,
+                    config.Remote ? SourceStream.Cloud : SourceStream.Lan, OutputMode.Video,
                     q);
 
                 connection.VideoReceived += OnVideo;
@@ -176,7 +184,7 @@ public sealed class CameraSession : IAsyncDisposable
                 if (auth < 0)
                 {
                     // A rejected password will not fix itself by retrying fast.
-                    SetState("error", "The camera rejected this username or password.");
+                    SetState("error", config.Remote ? "V380 rejected the login. Check the device ID and camera credentials." : "The camera rejected this username or password.");
                     await Task.Delay(TimeSpan.FromSeconds(30), stop);
                     continue;
                 }
@@ -368,7 +376,7 @@ public sealed class CameraSession : IAsyncDisposable
     {
         var connection = Connected();
         return ClipExporter.ExportAsync(
-            config.Host, config.Port, (uint)config.DeviceId, connection.Ticket,
+            connection.Endpoint, config.Port, (uint)config.DeviceId, connection.Ticket,
             segmentId, startRaw, durationSeconds, outputPath, ct);
     }
 
