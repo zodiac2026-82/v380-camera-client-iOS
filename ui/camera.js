@@ -71,6 +71,8 @@
       panel.classList.toggle('active', active);
       panel.hidden = !active;
     }
+    if (name === 'recordings') nativePlayer?.pump();
+    else nativePlayer?.suspend();
     if (name === 'recordings' && !clipList.dataset.loaded) loadClips();
     if (name === 'alarm' && !alarmBody.dataset.loaded) loadAlarm();
   }
@@ -251,6 +253,7 @@
   const player = $('player');
   const video = $('clipVideo');
   const playerSave = $('playerSave');
+  const nativePlayer = cfg.framePlayback ? createRecordingPlayer() : null;
   let playingTile = null;
 
   function dateInput(date) {
@@ -279,19 +282,8 @@
     return pad(hour) + ':00–' + pad((hour + 1) % 24) + ':00';
   }
 
-  // WebKit probes MP4s with several range requests. Each /api/clip call
-  // opens a new camera playback session, so fetch once and seek locally.
-  let clipRequest;
-  let clipObjectUrl;
-  function releaseClip() {
-    clipRequest?.abort();
-    clipRequest = null;
-    if (clipObjectUrl) URL.revokeObjectURL(clipObjectUrl);
-    clipObjectUrl = null;
-  }
-
   function stopPlayback() {
-    releaseClip();
+    nativePlayer?.close();
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -300,8 +292,7 @@
     playingTile = null;
   }
 
-  async function playClip(clip, tile) {
-    releaseClip();
+  function playClip(clip, tile) {
     if (playingTile) playingTile.classList.remove('active');
     playingTile = tile || null;
     if (tile) tile.classList.add('active');
@@ -312,26 +303,11 @@
     video.removeAttribute('src');
     video.load();
     player.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (window.v380IOS) {
-      playerSave.hidden = true;
-      const title = $('playerTitle').textContent;
-      $('playerTitle').textContent = 'Loading recording from camera…';
-      const request = clipRequest = new AbortController();
-      try {
-        const response = await fetch(clipUrl(clip, false), { signal: request.signal });
-        if (!response.ok) throw new Error((await response.json()).detail || 'Playback request failed');
-        const blob = await response.blob();
-        if (request.signal.aborted) return;
-        clipObjectUrl = URL.createObjectURL(blob);
-        video.src = clipObjectUrl;
-        $('playerTitle').textContent = title;
-      } catch (error) {
-        if (!request.signal.aborted) $('playerTitle').textContent = 'Could not load recording. ' + error.message;
-        return;
-      }
-    } else {
-      video.src = clipUrl(clip, false);
+    if (nativePlayer) {
+      nativePlayer.open(tile);
+      return;
     }
+    video.src = clipUrl(clip, false);
     video.play().catch(() => {});
   }
 
@@ -349,8 +325,9 @@
     duration.textContent = shortDuration(clip.DurationSeconds);
     const glyph = document.createElement('span');
     glyph.className = 'glyph';
-    glyph.textContent = '\u25B6';
+    glyph.textContent = '\u25B6\uFE0E';
     button.append(glyph, duration);
+    nativePlayer?.add(button, clip);
     button.addEventListener('click', () => playClip(clip, button));
     const time = document.createElement('span');
     time.className = 'time';
@@ -362,6 +339,7 @@
   async function loadClips() {
     clipList.dataset.loaded = '1';
     stopPlayback();
+    nativePlayer?.clear();
     clipList.replaceChildren();
     clipStatus.textContent = 'Searching the camera card…';
     try {
@@ -509,7 +487,7 @@
       ? (data.videoFresh ? 'loading picture' : 'decoding')
       : data.state || 'connecting';
     report = ['V380 · ' + (cfg.remote ? 'Relay' : 'LAN'), stats, stage,
-      $('diagFailure').textContent, 'Events (local time)', ...d.events].filter(Boolean).join('\n');
+      $('diagFailure').textContent, nativePlayer?.report(), 'Events (local time)', ...d.events].filter(Boolean).join('\n');
   }
 
   $('copyReport').addEventListener('click', async () => {

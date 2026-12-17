@@ -28,8 +28,6 @@ public sealed class AppDelegate : UIApplicationDelegate
             AllowsInlineMediaPlayback = true,
             MediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypes.None
         };
-        config.UserContentController.AddUserScript(new WKUserScript(
-            new NSString("window.v380IOS = true;"), WKUserScriptInjectionTime.AtDocumentStart, true));
         dialogs = new Dialogs(controller);
         var web = new WKWebView(root.Bounds, config)
         {

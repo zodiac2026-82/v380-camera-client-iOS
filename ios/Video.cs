@@ -52,6 +52,8 @@ internal sealed class VideoDecoder(int width, int height, bool hevc, int targetF
     int jpegQuality, Action<byte[]> onJpeg) : IDisposable
 {
     public required ConnectionTrace Trace { get; init; }
+    public int? MaxPixelSize { init { options.ImageMaxPixelSize = value; } }
+    public string? LastIssue => lastIssue;
     private bool receivedBuffer;
     private int submissions;
     private string? lastIssue;

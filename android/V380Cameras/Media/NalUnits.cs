@@ -39,6 +39,7 @@ public static class NalUnits
                 next++;
             }
 
+            if (next + 3 > accessUnit.Length) next = accessUnit.Length;
             var nal = new byte[next - i];
             Array.Copy(accessUnit, i, nal, 0, nal.Length);
             nal = NormaliseStartCode(nal);

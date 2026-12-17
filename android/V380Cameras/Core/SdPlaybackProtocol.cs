@@ -37,7 +37,7 @@ public sealed class SdPlaybackSession : IAsyncDisposable
 {
     private readonly TcpClient client;
     private readonly uint relaySegment;
-    private readonly Action<byte[]> decode;
+    private readonly Func<byte[], byte[]> decode;
     private readonly NetworkStream stream;
 
     public ushort Width { get; }
@@ -49,8 +49,9 @@ public sealed class SdPlaybackSession : IAsyncDisposable
     /// callers use this to finish a chunk without waiting for an idle timeout.
     /// </summary>
     public int MediaPackets { get; private set; }
+    public int InvalidVideoFrames { get; private set; }
 
-    internal SdPlaybackSession(TcpClient client, NetworkStream stream, ushort width, ushort height, uint relaySegment, Action<byte[]> decode)
+    internal SdPlaybackSession(TcpClient client, NetworkStream stream, ushort width, ushort height, uint relaySegment, Func<byte[], byte[]> decode)
     {
         this.relaySegment = relaySegment;
         this.decode = decode;
@@ -62,7 +63,7 @@ public sealed class SdPlaybackSession : IAsyncDisposable
 
     public static async Task<SdPlaybackSession> OpenAsync(
         string host, int port, uint deviceId, uint ticket,
-        uint segmentId, uint startRaw, CancellationToken cancellationToken = default, Action<byte[]> relayDecoder = null)
+        uint segmentId, uint startRaw, CancellationToken cancellationToken = default, Func<byte[], byte[]> relayDecoder = null)
     {
         if (ticket == 0) throw new InvalidOperationException("Camera is not authenticated");
 
@@ -225,7 +226,12 @@ public sealed class SdPlaybackSession : IAsyncDisposable
                 ushort height = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(8, 2));
                 frames.Consume(22 + (int)length);
                 var frame = new SdPlaybackFrame(type, width, height, timestamp, data);
-                if (frame.IsVideo) decode?.Invoke(data);
+                if (frame.IsVideo && decode != null)
+                {
+                    var video = decode(data);
+                    if (video.Length == 0) { InvalidVideoFrames++; continue; }
+                    frame = frame with { Data = video };
+                }
                 yield return frame;
             }
         }

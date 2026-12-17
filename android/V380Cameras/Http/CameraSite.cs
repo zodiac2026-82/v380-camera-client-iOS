@@ -92,6 +92,9 @@ public sealed class CameraSite : IAsyncDisposable
 
         if (path == "/api/recordings") { await RecordingsAsync(request, response); return; }
         if (path == "/api/alarm") { await ReadAlarmAsync(response); return; }
+#if IOS
+        if (path is "/api/frames" or "/api/thumbnail") { await ClipAsync(request, response); return; }
+#endif
         if (path == "/api/clip") { await ClipAsync(request, response); return; }
 
         if (path == "/api/status")
@@ -109,6 +112,14 @@ public sealed class CameraSite : IAsyncDisposable
 
     private async Task HandlePostAsync(HttpRequest request, HttpResponse response, string path)
     {
+#if IOS
+        if (path == "/api/stop-recording")
+        {
+            session.StopRecording(request.QueryValue("request"));
+            await response.SendTextAsync("OK");
+            return;
+        }
+#endif
         if (path == "/api/alarm") { await WriteAlarmAsync(request, response); return; }
 
         if (path.StartsWith("/api/ptz/", StringComparison.Ordinal))
@@ -161,6 +172,9 @@ public sealed class CameraSite : IAsyncDisposable
             name = config.Name,
             host = config.Host,
             remote = config.Remote,
+#if IOS
+            framePlayback = true,
+#endif
             deviceId = config.DeviceId,
             webPort = config.Port,
             quality = config.Quality,
@@ -290,6 +304,22 @@ public sealed class CameraSite : IAsyncDisposable
             return;
         }
 
+#if IOS
+        if (request.Path is "/api/frames" or "/api/thumbnail")
+        {
+            var token = request.QueryValue("request");
+            if (string.IsNullOrEmpty(token) || token.Length > 64 ||
+                !int.TryParse(request.QueryValue("offset") ?? "0", out var offset) ||
+                offset < 0 || offset >= duration || startRaw > uint.MaxValue - duration)
+            {
+                await ProblemAsync(response, 400, "Invalid playback request");
+                return;
+            }
+            await session.PlayRecordingAsync(response, token, segmentId, startRaw, duration, offset,
+                request.Path == "/api/thumbnail");
+            return;
+        }
+#endif
         bool download = request.QueryValue("download") == "1";
         var file = Path.Combine(cacheDirectory, "clip-" + Guid.NewGuid().ToString("N") + ".mp4");
 

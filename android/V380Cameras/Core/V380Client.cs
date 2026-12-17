@@ -917,14 +917,26 @@ namespace V380Decoder.src
             return null;
         }
 
-        internal void DecodeRecording(byte[] data)
+        internal byte[] DecodeRecording(byte[] data)
         {
-            if (deviceVersion > 30 && !StartsWithNal(data))
+            // A recording can have a short prefix before its first Annex-B NAL.
+            // Only encrypted frames need the ticket transform, even on newer cameras.
+            int offset = RecordingStart(data);
+            if (offset < 0 && deviceVersion > 30)
+            {
                 DecryptVideoFrame(data, data.Length);
+                offset = RecordingStart(data);
+            }
+            return offset < 0 ? Array.Empty<byte>() : offset == 0 ? data : data[offset..];
         }
 
-        private static bool StartsWithNal(byte[] data) =>
-            data.AsSpan().StartsWith(new byte[] { 0, 0, 0, 1 }) || data.AsSpan().StartsWith(new byte[] { 0, 0, 1 });
+        private static int RecordingStart(byte[] data)
+        {
+            for (int i = 0; i < 16 && i + 3 < data.Length; i++)
+                if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1)
+                    return i > 0 && data[i - 1] == 0 ? i - 1 : i;
+            return -1;
+        }
 
         private void DecryptVideoFrame(byte[] data, int length)
         {

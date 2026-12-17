@@ -86,6 +86,21 @@
             <button class="btn ghost" id="closePlayer" type="button" style="min-height:32px;padding:0 12px">Close</button>
           </span>
         </div>
+        <div id="recordingPlayer" hidden>
+          <div class="recording-stage">
+            <canvas id="recordingImage" width="640" height="360" aria-label="SD recording"></canvas>
+            <div id="recordingWait" role="status" hidden>
+              <span class="recording-spinner" aria-hidden="true"></span>
+              <span id="recordingWaitText"></span>
+            </div>
+          </div>
+          <div class="recording-tools">
+            <button type="button" class="btn" id="recordingToggle">Play</button>
+            <input type="range" min="0" step="1" value="0" id="recordingSeek" aria-label="Seek recording">
+            <span id="recordingTime"></span>
+          </div>
+          <div class="hint" id="recordingStatus" role="status"></div>
+        </div>
         <video id="clipVideo" controls playsinline></video>
       </div>
       <div class="clip-groups" id="clipList"></div>
@@ -173,6 +188,7 @@
 <div class="toast" id="toast" role="status"></div>
 
 <script id="cameraConfig" type="application/json">__CAMERA_CONFIG__</script>
+<script src="/ui/recordings.js"></script>
 <script src="/ui/camera.js"></script>
 </body>
 </html>

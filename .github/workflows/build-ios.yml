@@ -52,7 +52,7 @@ jobs:
           lipo "$exe" -verify_arch arm64
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
-          for file in home.html camera.html home.js camera.js style.css; do
+          for file in home.html camera.html home.js camera.js recordings.js style.css; do
             cmp "ui/$file" "$app/ui/$file"
           done
           zip -qry V380Cameras-unsigned.ipa Payload

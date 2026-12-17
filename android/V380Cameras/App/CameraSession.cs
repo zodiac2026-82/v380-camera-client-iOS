@@ -18,7 +18,7 @@ namespace V380Cameras.App;
 /// A stall watchdog cancels a silent stream after 20 s and the worker retries
 /// with a capped backoff, which mirrors what the desktop worker does.
 /// </summary>
-public sealed class CameraSession : IAsyncDisposable
+public sealed partial class CameraSession : IAsyncDisposable
 {
     private const int StallSeconds = 20;
     private const int JpegFreshSeconds = 10;

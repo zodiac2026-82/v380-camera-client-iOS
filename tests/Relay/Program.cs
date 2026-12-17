@@ -90,14 +90,17 @@ async Task Serve(bool cloud)
     await stream.WriteAsync(response, ct);
     await stream.ReadExactlyAsync(header, ct);
     Check(Get(header, 0) == 364 && header[4] == (cloud ? 1 : 2), "playback mode");
-    var media = new byte[36];
+    // Relay recordings can carry unencrypted video behind a transport prefix.
+    int prefix = cloud ? 8 : 0;
+    var media = new byte[36 + prefix];
     media[0] = 0x7f;
-    media[4] = 28;
+    media[4] = (byte)(28 + prefix);
     media[12] = cloud ? (byte)52 : (byte)50;
-    media[26] = 6;
-    media[33] = 1;
-    media[34] = 0x26;
-    media[35] = 1;
+    media[26] = (byte)(6 + prefix);
+    media.AsSpan(30, prefix).Fill(0xa5);
+    media[33 + prefix] = 1;
+    media[34 + prefix] = 0x26;
+    media[35 + prefix] = 1;
     await stream.WriteAsync(media.AsMemory(0, 11), ct);
     await stream.WriteAsync(media.AsMemory(11), ct);
     if (cloud)
@@ -114,6 +117,8 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     var server = Serve(source == SourceStream.Cloud);
     using var camera = new V380Client("127.0.0.1", port, 12345678, "test", "test", source, OutputMode.Video, 0);
     Check(camera.GetAuthTicket() == 1 && camera.StreamLogin() && camera.StartStream(), "login");
+    Check(camera.DecodeRecording([0x77, 0, 0, 1, 0x26, 1]).Length == 5, "three-byte NAL with prefix");
+    Check(camera.DecodeRecording([4, 5, 6, 7]).Length == 0, "no video start code");
     var list = await camera.ListRecordingsAsync(new DateOnly(2025, 1, 1), ct);
     Check(list.Complete && list.Recordings.Count == 1, "SD search");
     var clip = list.Recordings.Single();

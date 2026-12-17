@@ -32,7 +32,7 @@ public static class ClipExporter
     public static async Task ExportAsync(
         string host, int port, uint deviceId, uint ticket,
         uint segmentId, uint startRaw, int durationSeconds,
-        string outputPath, CancellationToken cancellationToken, Action<byte[]>? relayDecoder = null)
+        string outputPath, CancellationToken cancellationToken, Func<byte[], byte[]>? relayDecoder = null)
     {
         if (!await Gate.WaitAsync(0, cancellationToken))
             throw new InvalidOperationException("Another SD clip is already streaming from this camera");
@@ -56,7 +56,7 @@ public static class ClipExporter
     private static async Task ExportCoreAsync(
         string host, int port, uint deviceId, uint ticket,
         uint segmentId, uint startRaw, int durationSeconds,
-        string outputPath, CancellationToken cancellationToken, Action<byte[]>? relayDecoder = null)
+        string outputPath, CancellationToken cancellationToken, Func<byte[], byte[]>? relayDecoder = null)
     {
 #if IOS
         ClipWriter? muxer = null;
