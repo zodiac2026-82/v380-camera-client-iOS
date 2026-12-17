@@ -1,5 +1,13 @@
 (() => {
   const $ = id => document.getElementById(id);
+  const cloud = window.webkit?.messageHandlers?.v380CloudDiagnostics;
+  if (cloud) {
+    const button = $("cloudDiagnostics");
+    if (button) {
+      button.hidden = false;
+      button.addEventListener("click", () => cloud.postMessage("open"));
+    }
+  }
   const list = $('cams');
   const empty = $('empty');
   const pill = $('summaryPill');

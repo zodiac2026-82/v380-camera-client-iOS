@@ -314,3 +314,6 @@ body.home main { padding-top: 16px; }
   width: max-content; max-width: 94vw; z-index: 50; background: #153559; border-color: #63b2ff; }
 #recentEvents { display: grid; gap: 6px; }
 #recentEvents .btn { justify-content: flex-start; gap: 8px; }
+
+#cloudDiagnostics { margin-top: 14px; }
+#cloudDiagnostics[hidden] { display: none; }

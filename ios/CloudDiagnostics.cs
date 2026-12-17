@@ -1,0 +1,276 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using MQTTnet;
+using MQTTnet.Client;
+using MQTTnet.Formatter;
+
+namespace V380Cameras;
+
+// Protocol references: HA-V380 account.py and esp32-cctv-bridge cctv-vps.
+// Report only selected fields. Vendor responses can contain reusable secrets.
+internal static class CloudDiagnostics
+{
+    private static readonly HttpClient Http = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false
+    }) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 1024 * 1024 };
+
+    internal static async Task CheckAsync(string username, string password, int deviceId, bool watch,
+        Action<string> log, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var aes = Aes.Create();
+        aes.Key = "1234567890123456"u8.ToArray();
+        var clear = Encoding.UTF8.GetBytes(password);
+        string encoded;
+        try { encoded = Convert.ToHexStringLower(aes.EncryptEcb(clear, PaddingMode.PKCS7)); }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+        var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var login = await ProbeAsync("Account login", "https://mapi.av380.net/user/login", new
+        {
+            username, password = encoded, phonetoken = "100", timestamp = ts,
+            sign = Md5(FormattableString.Invariant($"password={encoded}&phonetoken=100&timestamp={ts}&username={username}hsshop2016"))
+        }, log, ct);
+        var data = Get(login, "data");
+        var token = Scalar(data, "access_token");
+        if (!long.TryParse(Scalar(data, "user_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var uid)
+            || uid <= 0 || string.IsNullOrEmpty(token))
+        {
+            log("No usable session. Check account credentials or try an email/password login in V380 Pro.");
+            return;
+        }
+
+        ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var inventory = await ProbeAsync("Camera inventory", "https://mapi.av380.net/device/list", new
+        {
+            accesstoken = token, from_app = "V380Pro", get_sub_server = 10,
+            language = "en", registrationid = "", timestamp = ts, type = "all", ver = 1008,
+            sign = Md5(FormattableString.Invariant($"accesstoken={token}&from_app=V380Pro&get_sub_server=10&language=en&registrationid=&timestamp={ts}&type=all&ver=1008hsshop2016"))
+        }, log, ct);
+        DescribeInventory(inventory, deviceId, log);
+
+        var now = DateTimeOffset.UtcNow;
+        long start = now.AddDays(-7).ToUnixTimeMilliseconds();
+        long end = now.ToUnixTimeMilliseconds();
+        const int count = 20;
+        var alarms = await ProbeAsync("Alarm history (last 7 days, up to 20)", "https://alarmlist.av380.net/api/v2/data/alarm/list", new
+        {
+            dev_id = deviceId, start_time = start, end_time = end, token, count, uid, alarm_type = 0,
+            asc = 0, filter_tag = Array.Empty<string>(), filter_summary = "",
+            sign = Md5(FormattableString.Invariant($"alarm_type=0&asc=0&count={count}&dev_id={deviceId}&end_time={end}&start_time={start}&token={token}&uid={uid}hsdata2021"))
+        }, log, ct);
+        var rows = Get(alarms, "value");
+        if (rows.ValueKind == JsonValueKind.Array)
+        {
+            log($"Alarm history returned {rows.GetArrayLength()} records.");
+            foreach (var alarm in rows.EnumerateArray().Take(count)) log("  " + DescribeEvent(alarm));
+        }
+        else if (alarms.ValueKind == JsonValueKind.Object)
+            log("Alarm history did not return a record array. Live delivery is a separate check.");
+
+        if (watch) await WatchAsync(uid, token, deviceId, log, ct);
+    }
+
+    private static void DescribeInventory(JsonElement inventory, int deviceId, Action<string> log)
+    {
+        foreach (var key in new[] { "data", "data_share" })
+        {
+            var section = Get(inventory, key);
+            string label = key == "data" ? "Owned cameras" : "Shared cameras";
+            if (section.ValueKind != JsonValueKind.Array) { log(label + " section unavailable."); continue; }
+            log($"{label}: {section.GetArrayLength()}");
+            foreach (var row in section.EnumerateArray())
+            {
+                if (Scalar(row, "device_id", "dev_id") != deviceId.ToString(CultureInfo.InvariantCulture)) continue;
+                log(label + " includes the selected camera.");
+                var fields = new[] { "type", "platform", "pver", "ability", "version", "fw_version", "hw_version", "sw_version" };
+                foreach (string field in fields)
+                {
+                    var value = Scalar(row, field);
+                    // Only simple version/capability values. Never print names, IDs or arbitrary data.
+                    if (value.Length is > 0 and <= 48 && value.All(c => char.IsAsciiDigit(c) || c is '.' or '-'))
+                        log($"  {field}={value}");
+                    else if (Get(row, field).ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
+                        log($"  {field} present ({Get(row, field).ValueKind})");
+                }
+            }
+        }
+    }
+
+    private static async Task WatchAsync(long uid, string token, int deviceId, Action<string> log, CancellationToken ct)
+    {
+        var clientInfo = new { AV = "2.2.90", SV = "13", BR = "samsung", LN = "en", sys = 1, brand = 0, appid = 2 };
+        var body = JsonSerializer.Serialize(new { UID = uid, atoken = token, pver = 3, client = clientInfo });
+        long time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var sig = Md5(Md5(body + "oplatformV1") + time.ToString(CultureInfo.InvariantCulture));
+        var center = await ProbeAsync("Message center", FormattableString.Invariant(
+            $"https://msglogin.av380.net:8443/v1/app/login?signature={sig}&timestamp={time}"), body, log, ct);
+        var data = Get(center, "data");
+        if (Scalar(center, "code") != "5600") return;
+        if (!Uri.TryCreate(Scalar(data, "url"), UriKind.Absolute, out var broker)
+            || broker.Scheme != "mqtts" || string.IsNullOrEmpty(broker.Host)
+            || !string.IsNullOrEmpty(broker.UserInfo))
+        {
+            log("MQTT stopped. Message center did not supply a TLS broker.");
+            return;
+        }
+        var user = Scalar(data, "user");
+        var pass = Scalar(data, "pass");
+        var clientId = Scalar(data, "cid");
+        if (user.Length == 0 || pass.Length == 0 || clientId.Length == 0)
+        {
+            log("Message center did not supply complete broker credentials.");
+            return;
+        }
+
+        log($"MQTT broker: TLS on port {(broker.Port > 0 ? broker.Port : 4883)}. Credential expiry field "
+            + (Get(data, "expired").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "absent." : "present."));
+        var factory = new MqttFactory();
+        using var mqtt = factory.CreateMqttClient();
+        // Use a separate client ID to avoid taking over the official app's session.
+        var options = new MqttClientOptionsBuilder()
+            .WithProtocolVersion(MqttProtocolVersion.V500)
+            .WithTcpServer(broker.IdnHost, broker.Port > 0 ? broker.Port : 4883)
+            .WithTlsOptions(tls => tls.UseTls())
+            .WithCredentials(user, pass)
+            .WithClientId(clientId + "_diag_" + Guid.NewGuid().ToString("N")[..8])
+            .Build();
+        string topic = FormattableString.Invariant($"UID/{uid}/message");
+        int received = 0;
+        int cameraMatches = 0;
+        mqtt.ApplicationMessageReceivedAsync += message =>
+        {
+            var packet = message.ApplicationMessage;
+            if (packet.Topic != topic || packet.Retain) return Task.CompletedTask;
+            int ordinal = Interlocked.Increment(ref received);
+            if (packet.PayloadSegment.Count is > 0 and <= 65536)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(packet.PayloadSegment.AsMemory());
+                    var ev = doc.RootElement;
+                    var nested = Get(ev, "data");
+                    if (nested.ValueKind == JsonValueKind.Object) ev = nested;
+                    var device = Scalar(ev, "dev_id", "device_id", "devId", "deviceId", "did");
+                    if (device == deviceId.ToString(CultureInfo.InvariantCulture))
+                        Interlocked.Increment(ref cameraMatches);
+                    if (ordinal <= 25)
+                        log($"MQTT message {ordinal} · {(device.Length == 0 ? "camera unknown" : device == deviceId.ToString(CultureInfo.InvariantCulture) ? "selected camera" : "another camera")} · {DescribeEvent(ev)}");
+                }
+                catch (JsonException)
+                {
+                    if (ordinal <= 25) log($"MQTT message {ordinal} · non-JSON · {packet.PayloadSegment.Count} bytes");
+                }
+            }
+            else if (ordinal <= 25) log($"MQTT message {ordinal} · {packet.PayloadSegment.Count} bytes");
+            return Task.CompletedTask;
+        };
+        try
+        {
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            setup.CancelAfter(TimeSpan.FromSeconds(15));
+            var connect = await mqtt.ConnectAsync(options, setup.Token);
+            log($"MQTT connect: {connect.ResultCode}");
+            if (connect.ResultCode != MqttClientConnectResultCode.Success) return;
+            var subscription = factory.CreateSubscribeOptionsBuilder().WithTopicFilter(topic,
+                MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce).Build();
+            var reply = await mqtt.SubscribeAsync(subscription, setup.Token);
+            log("MQTT subscription: " + string.Join(", ", reply.Items.Select(item => item.ResultCode)));
+            if (!reply.Items.Any(item => (int)item.ResultCode < 128)) return;
+            log("Listening for 60 seconds. Trigger motion at the selected camera now.");
+            for (var remaining = 60; remaining > 0 && mqtt.IsConnected; remaining -= 5)
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            log($"MQTT finished · {received} new messages · {cameraMatches} matched selected camera"
+                + (mqtt.IsConnected ? "" : " · broker disconnected"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            log($"MQTT failed · {Failure(ex)}. The broker must present a trusted certificate.");
+        }
+    }
+
+    private static async Task<JsonElement> ProbeAsync(string name, string url, object payload, Action<string> log, CancellationToken ct)
+    {
+        log(name + "…");
+        var time = Stopwatch.StartNew();
+        try
+        {
+            using var content = payload is string raw
+                ? (HttpContent)new StringContent(raw, Encoding.UTF8, "application/json")
+                : JsonContent.Create(payload);
+            using var response = await Http.PostAsync(url, content, ct);
+            log($"  HTTP {(int)response.StatusCode} · {time.ElapsedMilliseconds} ms");
+            if (!response.IsSuccessStatusCode) return default;
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            using var doc = JsonDocument.Parse(bytes);
+            var root = doc.RootElement;
+            var resultCodes = new[] { "result", "error_code", "code", "desc" }
+                .Select(key => (key, value: Scalar(root, key)))
+                .Where(code => int.TryParse(code.value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                .Select(code => code.key + "=" + code.value);
+            log($"  {bytes.Length} bytes · {root.ValueKind} · {string.Join(" · ", resultCodes)}");
+            return root.Clone();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            log($"  Failed · {Failure(ex)} · {time.ElapsedMilliseconds} ms");
+            return default;
+        }
+    }
+
+    private static string Failure(Exception ex)
+    {
+        var types = new List<string>();
+        for (Exception? error = ex; error != null && types.Count < 4; error = error.InnerException)
+            types.Add(error is HttpRequestException http ? http.HttpRequestError.ToString() : error.GetType().Name);
+        return string.Join(" → ", types);
+    }
+
+    internal static string DescribeEvent(JsonElement ev)
+    {
+        var info = new List<string>();
+        foreach (var key in new[] { "alarm_type", "alarmType", "alarm_level", "event_type", "eventType", "type", "event", "ctype" })
+        {
+            string value = Scalar(ev, key);
+            if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code))
+                info.Add($"{key}={code}");
+        }
+        foreach (var key in new[] { "alarm_time", "alarmTime", "time", "timestamp", "create_time", "time_ms" })
+        {
+            string value = Scalar(ev, key);
+            if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long epoch)) continue;
+            if (epoch is >= 1_000_000_000_000 and <= 4_102_444_800_000) epoch /= 1000;
+            if (epoch is >= 1_000_000_000 and <= 4_102_444_800)
+                info.Add($"{key}={DateTimeOffset.FromUnixTimeSeconds(epoch):u}");
+        }
+        if (ev.ValueKind == JsonValueKind.Object)
+        {
+            info.Add($"{ev.EnumerateObject().Count()} fields");
+            if (new[] { "image", "image_url", "pic", "pic_url", "url", "snapshot" }.Any(k => Get(ev, k).ValueKind == JsonValueKind.String))
+                info.Add("media reference present");
+        }
+        return info.Count == 0 ? ev.ValueKind.ToString() : string.Join(" · ", info);
+    }
+
+    private static JsonElement Get(JsonElement obj, string key) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value) ? value : default;
+
+    private static string Scalar(JsonElement obj, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            var value = Get(obj, key);
+            if (value.ValueKind is JsonValueKind.String or JsonValueKind.Number) return value.ToString();
+        }
+        return "";
+    }
+
+    private static string Md5(string value) => Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes(value)));
+}

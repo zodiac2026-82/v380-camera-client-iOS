@@ -189,3 +189,11 @@ This project is distributed under the [MIT License](LICENSE).
 
 ### Disclaimer
 This is an independent open-source reverse-engineering project created for interoperability, local ownership, and privacy. It is **not** affiliated with, endorsed by, or associated with MacroVideo, V380, or any of their affiliates. All trademarks, service marks, and trade names are the property of their respective owners.
+
+## V380 cloud diagnostics on iPhone
+
+Open **V380 cloud diagnostics** on the camera dashboard. Enter your V380 Pro account credentials and the numeric ID of a camera you own or can access. The report compares today's camera SD index with the account inventory and recent cloud alarm history. **Account and live alarms** also attempts a 60-second MQTT subscription. Wait for the listening line before triggering a test event. Use **Copy** to copy the report. Credentials are used in memory for the run. The report omits account and camera identifiers, credentials, broker topics and raw payloads.
+
+The experimental cloud requests are based on [HA-V380](https://github.com/AryanKedare/HA-V380/blob/main/custom_components/v380_cloud/account.py) and the MIT-licensed [ESP32 CCTV Bridge alarm tools](https://github.com/rakib-sikder/esp32-cctv-bridge/tree/main/cctv-vps). MQTT requires a trusted TLS certificate and an accepted subscription. Empty cloud history can coexist with a working live subscription. A test result applies to the account and camera tested.
+
+An always-on Wi-Fi ESP32 could relay confirmed MQTT alarms to a push gateway if it can validate the broker certificate and refresh its session credentials. For lock-screen notifications bearing this app's identity, the gateway would send APNs messages and the iPhone app would need a push-enabled provisioning profile. Keep the APNs signing key on the gateway. A notification service with its own iOS app can be used to test event delivery before adding native push support.

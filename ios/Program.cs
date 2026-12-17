@@ -29,6 +29,7 @@ public sealed class AppDelegate : UIApplicationDelegate
             MediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypes.None
         };
         dialogs = new Dialogs(controller);
+        config.UserContentController.AddScriptMessageHandler(new CloudDiagnosticsUi(controller, manager), "v380CloudDiagnostics");
         var web = new WKWebView(root.Bounds, config)
         {
             TranslatesAutoresizingMaskIntoConstraints = false,

@@ -89,6 +89,21 @@ public sealed class CameraManager : IAsyncDisposable
         return result;
     }
 
+#if IOS
+    internal async Task<V380Decoder.src.SdRecordingList?> ReadDiagnosticRecordingsAsync(int deviceId, CancellationToken ct)
+    {
+        CameraSession? session;
+        lock (gate)
+            session = sites.Values.Select(site => site.Session)
+                .Where(candidate => candidate.Config.DeviceId == deviceId)
+                .OrderByDescending(candidate => candidate.VideoFresh)
+                .ThenBy(candidate => candidate.Config.Remote)
+                .FirstOrDefault();
+        if (session == null) return null;
+        return await session.ListRecordingsAsync(DateOnly.FromDateTime(DateTime.Now), ct);
+    }
+#endif
+
     public byte[]? Snapshot(string id)
     {
         lock (gate)

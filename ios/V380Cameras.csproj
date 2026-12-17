@@ -17,6 +17,7 @@
     <SharedRoot>../android/V380Cameras</SharedRoot>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="MQTTnet" Version="4.3.7.1207" />
     <TrimmerRootAssembly Include="$(AssemblyName)" />
     <Compile Include="$(SharedRoot)/Core/*.cs;$(SharedRoot)/Http/*.cs;$(SharedRoot)/App/*.cs;$(SharedRoot)/Media/*.cs"
              Exclude="$(SharedRoot)/App/SecretProtector.cs;$(SharedRoot)/Media/VideoDecoder.cs" />

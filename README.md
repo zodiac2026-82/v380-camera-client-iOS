@@ -14,6 +14,8 @@ This independent fork brings V380 camera viewing to iPhone using C# and .NET 10 
 
 **Alarm → In-app alerts** checks the SD card for new motion and alarm clips while the camera page is open. Alerts pause while browsing recordings. Person identification and background push notifications are unavailable.
 
+**V380 cloud diagnostics** checks account inventory, camera SD events and the experimental live alarm feed. It can produce a report for testing future notifications.
+
 This is a test build. Audio, controls and event labels vary by firmware. For troubleshooting, use **Info → Copy diagnostics** and review the text before sharing.
 
 [Platform guide and protocol credits](https://github.com/zodiac2026-82/v380-camera-client-iOS/blob/codex/ios-ipa/PLATFORM-GUIDE.md) · [MIT license](LICENSE)
