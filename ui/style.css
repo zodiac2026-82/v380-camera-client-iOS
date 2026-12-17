@@ -161,6 +161,7 @@ main { padding: 12px 12px 96px; max-width: 780px; margin: 0 auto; }
 .btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.5; }
 .btn-row { display: flex; gap: 10px; margin-top: 12px; }
+.btn-row[hidden] { display: none; }
 .btn-row .btn { flex: 1; }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }

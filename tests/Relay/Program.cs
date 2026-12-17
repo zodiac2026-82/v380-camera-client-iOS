@@ -43,7 +43,7 @@ async Task Serve(bool cloud)
     if (cloud)
     {
         accepted[12] = 31;
-        accepted[127] = 186;
+        accepted[127] = 86;
     }
     Put(accepted, 13, 42);
     Put(accepted, 17, 123);
@@ -61,14 +61,16 @@ async Task Serve(bool cloud)
     await live.GetStream().WriteAsync(ack, ct);
     await live.GetStream().ReadExactlyAsync(packet, ct);
     Check(Get(packet, 0) == 303, "stream start");
-    // A padded V20 battery report still places the percentage at the end of its 16-byte media header.
-    var battery = new byte[12 + 36];
+    // The relay can send a 32-byte report tagged only in the fragment header.
+    // Keep a padded report with the inner V20 tag for the LAN case.
+    int batteryLength = cloud ? 32 : 36;
+    var battery = new byte[12 + batteryLength];
     battery[0] = 0x7f;
     battery[1] = 92;
     battery[3] = 1;
-    battery[7] = 36;
-    battery[12 + 4] = 92;
-    battery[12 + 16] = 73;
+    battery[7] = (byte)batteryLength;
+    if (!cloud) battery[12 + 4] = 92;
+    battery[12 + 16] = cloud ? (byte)173 : (byte)73;
     battery[12 + 17] = 1;
     await live.GetStream().WriteAsync(battery, ct);
     using var sd = await listener.AcceptTcpClientAsync(ct);
@@ -156,7 +158,7 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     using var camera = new V380Client("127.0.0.1", port, 12345678, "test", "test", source, OutputMode.Video, 0);
     Check(camera.GetAuthTicket() == 1 && camera.StreamLogin() && camera.StartStream(), "login");
     Check(camera.Power.Percentage == (source == SourceStream.Cloud ? 86 : null), "battery from relay login only");
-    Check(camera.Power.Status == (source == SourceStream.Cloud ? "Charging" : null), "charging from relay login only");
+    Check(camera.Power.Status == (source == SourceStream.Cloud ? "Not charging" : null), "power from relay login only");
     Check(camera.DecodeRecording([0x77, 0, 0, 1, 0x26, 1]).Length == 5, "three-byte NAL with prefix");
     Check(camera.DecodeRecording([4, 5, 6, 7]).Length == 0, "no video start code");
     var list = await camera.ListRecordingsAsync(new DateOnly(2025, 1, 1), ct);
@@ -191,7 +193,7 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     {
         while (camera.Power.Percentage != 73)
             await Task.Delay(20, receiveTimeout.Token);
-        Check(camera.Power.Status == (source == SourceStream.Cloud ? "Charging" : null), "battery frame preserves charging status");
+        Check(camera.Power.Status == (source == SourceStream.Cloud ? "Charging" : null), "charging from the relay battery frame");
     }
     finally
     {

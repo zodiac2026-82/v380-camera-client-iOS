@@ -133,19 +133,29 @@ namespace V380Decoder.src
             if (frame.Length == 2) offset = 0;
             else if (v20Battery) offset = 16;
             else if (frame.Length >= 12 && BinaryPrimitives.ReadUInt32LittleEndian(frame[8..]) == BatteryFrameType) offset = 12;
-            if (offset >= 0 && frame.Length >= offset + 2 && frame[offset] <= 100)
+            // Some relay reports carry the type only in the fragment header.
+            // Their 16-byte media header is followed by 16 bytes of battery data.
+            else if (frame.Length == 32) offset = 16;
+
+            int value = offset >= 0 && frame.Length >= offset + 2 ? frame[offset] : -1;
+            if (value is >= 0 and <= 200)
             {
-                UpdatePower(new CameraPower(frame[offset], null, DateTimeOffset.UtcNow));
+                // The remaining byte can use the same +100 charging encoding as login.
+                bool charging = value > 100;
+                int level = charging ? value - 100 : value;
+                var now = DateTimeOffset.UtcNow;
+                UpdatePower(new CameraPower(level, charging ? "Charging" : null, now, charging ? now : null));
                 if (!loggedBatteryFrame)
                 {
                     loggedBatteryFrame = true;
-                    Trace.Note($"Battery · live report · {frame[offset]}%");
+                    Trace.Note($"Battery · live report · {level}%{(charging ? " · Charging" : "")} · {frame.Length} bytes");
                 }
             }
             else if (!loggedInvalidBatteryFrame)
             {
                 loggedInvalidBatteryFrame = true;
-                Trace.Note($"Battery · unrecognized live report · type {rawType} · {frame.Length} bytes");
+                string detail = value >= 0 ? $" · offset {offset} · remaining byte {value} · preview limit {frame[offset + 1]}" : "";
+                Trace.Note($"Battery · unrecognized live report · type {rawType} · {frame.Length} bytes{detail}");
             }
             return true;
         }

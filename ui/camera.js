@@ -735,7 +735,7 @@
     }
 
     if (cfg.remote) {
-      powerButton.hidden = true;
+      powerButton.parentElement.hidden = true;
       $('clockStatus').textContent = 'Read the clock and stored offset via the V380 relay.';
       $('powerMessage').textContent = 'Battery and charging update when the camera reports them. Reconnect for a new relay login.';
     }
