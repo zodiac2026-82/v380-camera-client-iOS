@@ -1,12 +1,14 @@
 #nullable disable
 
 using System.IO;
+using System.Buffers.Binary;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace V380Decoder.src
 {
+    internal sealed record CameraPower(int? Percentage, string Status, DateTimeOffset? UpdatedAt, DateTimeOffset? StatusUpdatedAt = null);
     public class V380Client : IDisposable
     {
         private TcpClient authClient, streamClient;
@@ -68,6 +70,33 @@ namespace V380Decoder.src
         /// (re)start cleanly.
         /// </summary>
         public event Action<byte[], bool, VideoCodec> VideoReceived;
+
+        internal CameraPower Power => power;
+        private volatile CameraPower power = new(null, null, null);
+
+        internal void UpdatePower(CameraPower reading)
+        {
+            var previous = power;
+            power = reading with
+            {
+                Percentage = reading.Percentage ?? previous.Percentage,
+                UpdatedAt = reading.Percentage.HasValue ? reading.UpdatedAt : previous.UpdatedAt,
+                Status = reading.Status ?? previous.Status,
+                StatusUpdatedAt = reading.StatusUpdatedAt ?? previous.StatusUpdatedAt
+            };
+        }
+
+        private void ReadBatteryFrame(byte rawType, ReadOnlySpan<byte> frame)
+        {
+            // Type 92 carries the remaining percentage and a preview-limit byte.
+            // The second byte is unrelated to charging.
+            bool tagged = frame.Length >= 6 && BinaryPrimitives.ReadUInt16LittleEndian(frame[4..]) == 92;
+            int offset = tagged && frame.Length >= 34 ? 32
+                : tagged && frame.Length == 18 ? 16
+                : rawType == 92 && frame.Length == 2 ? 0 : -1;
+            if (offset >= 0 && frame[offset] <= 100)
+                UpdatePower(new CameraPower(frame[offset], null, DateTimeOffset.UtcNow));
+        }
 
         internal ConnectionTrace Trace { get; set; } = new();
 
@@ -406,16 +435,16 @@ namespace V380Decoder.src
                     nextFragment = (ushort)(curFrame + 1);
 
                     if (curFrame != totalFrame - 1) continue;
-                    if (frameFrags.Count < 16)
-                    {
-                        frameFrags.Clear();
-                        assemblingFrame = false;
-                        continue;
-                    }
-
                     byte[] full = frameFrags.ToArray();
                     frameFrags.Clear();
                     assemblingFrame = false;
+
+                    if (frameStartType == 92 || (full.Length >= 6 && ReadUInt16LE(full, 4) == 92))
+                    {
+                        ReadBatteryFrame(frameStartType, full);
+                        continue;
+                    }
+                    if (full.Length < 16) continue;
 
                     if (!HandleAsMediaFrame(frameStartType, full, needDecrypt, frameTotal, curFrame))
                     {

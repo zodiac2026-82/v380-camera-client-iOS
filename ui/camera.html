@@ -20,6 +20,7 @@
   <div class="titles">
     <h1 id="camName">Camera</h1>
     <span class="pill" id="statusPill">connecting</span>
+    <span class="battery-label" id="batteryBadge" hidden></span>
   </div>
   <button class="icon-btn" id="reloadBtn" type="button" aria-label="Reconnect">&#8635;</button>
 </header>
@@ -173,6 +174,27 @@
       <div class="row"><span class="label">Device ID</span><span class="hint" id="infoDevice"></span></div>
       <div class="row"><span class="label">Stream</span><span class="hint" id="infoQuality"></span></div>
       <div class="row"><span class="label">Live status</span><span class="hint" id="infoStatus"></span></div>
+    </div>
+    <div class="card" id="cameraSettings" hidden>
+      <h2>Battery and charging</h2>
+      <div class="row"><span class="label">Battery</span><span class="hint" id="cameraBattery">Waiting for a battery report</span></div>
+      <div class="row"><span class="label">Power</span><span class="hint" id="cameraPower">Charging status unknown</span></div>
+      <div class="btn-row"><button class="btn" id="refreshPower" type="button">Read power status</button></div>
+      <p class="hint" id="powerMessage" role="status"></p>
+      <h2>Camera time</h2>
+      <p class="hint" id="clockStatus" role="status">Read the camera clock and stored offset.</p>
+      <div class="btn-row"><button class="btn" id="readClock" type="button">Read camera time</button></div>
+      <div id="clockEditor" hidden>
+        <label class="label" for="clockZone">Set camera time to</label>
+        <select id="clockZone">
+          <option value="adelaide">Adelaide · current UTC offset</option>
+          <option value="custom">Custom UTC offset</option>
+        </select>
+        <input type="text" id="customOffset" aria-label="Custom UTC offset" placeholder="+10:30" maxlength="6" hidden>
+        <p class="hint" id="clockPreview"></p>
+        <p class="hint">The camera stores a fixed offset. Apply Adelaide time again after a daylight-saving change.</p>
+        <div class="btn-row"><button class="btn" id="saveClock" type="button">Set and verify camera time</button></div>
+      </div>
     </div>
     <div class="card">
       <h2>Support on this camera</h2>

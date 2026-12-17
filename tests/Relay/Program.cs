@@ -194,3 +194,53 @@ Check(next.GetProperty("attempt").GetInt32() == 2 && next.GetProperty("retrySeco
 Check(next.GetProperty("events").GetArrayLength() == 48, "bounded history");
 Check(!next.ToString().Contains("sensitive") && next.ToString().Contains("HTTP 403"), "sanitized failure across retries");
 Console.WriteLine("Diagnostics passed");
+
+// The V20 clock has a dedicated signed minutes field. Read the stored offset
+// back from the camera so a successful status alone cannot hide truncation.
+async Task ServeClock(bool truncate)
+{
+    byte[]? update = null;
+    foreach (int command in new[] { 315, 316, 315 })
+    {
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        var stream = peer.GetStream();
+        var packet = new byte[256];
+        await stream.ReadExactlyAsync(packet, ct);
+        Check(Get(packet, 0) == (uint)command && Get(packet, 4) == 12345678
+            && packet[8] == 20 && Get(packet, 9) == 42, "clock request header");
+        var result = new byte[command == 315 ? 256 : 32];
+        Put(result, 0, (uint)command + 100);
+        Put(result, 4, 1001);
+        if (command == 316)
+        {
+            Check(Get(packet, 13) == 3 && Get(packet, 49) == 10
+                && packet[53] == 1 && packet[54] == 30 && packet[55] == 24, "clock half-hour write");
+            update = packet;
+        }
+        else
+        {
+            Put(result, 9, 3);
+            Put(result, 45, update == null ? 9u : 10u);
+            result[49] = 1;
+            result[50] = truncate && update != null ? (byte)0 : (byte)30;
+            result[51] = 24;
+            if (update == null) "2026-12-17 15:00:00"u8.CopyTo(result.AsSpan(13));
+            else update.AsSpan(17, 32).CopyTo(result.AsSpan(13));
+        }
+        await stream.WriteAsync(result, ct);
+    }
+}
+
+var save = ServeClock(false);
+var stored = await CameraClockProtocol.SetAsync("127.0.0.1", port, 12345678, 42, TimeSpan.FromMinutes(630), ct);
+await save;
+Check(stored.ZoneEnabled && stored.OffsetMinutes == 630, "clock read-back");
+var rejected = ServeClock(true);
+try
+{
+    await CameraClockProtocol.SetAsync("127.0.0.1", port, 12345678, 42, TimeSpan.FromMinutes(630), ct);
+    throw new Exception("clock falsely accepted truncated offset");
+}
+catch (InvalidDataException ex) when (ex.Message.Contains("did not report the requested UTC offset")) { }
+await rejected;
+Console.WriteLine("Camera clock half-hour verification passed");

@@ -93,6 +93,7 @@ public sealed class CameraSite : IAsyncDisposable
         if (path == "/api/recordings") { await RecordingsAsync(request, response); return; }
         if (path == "/api/alarm") { await ReadAlarmAsync(response); return; }
 #if IOS
+        if (path == "/api/camera-clock") { await CameraSettingsAsync(request, response); return; }
         if (path is "/api/frames" or "/api/thumbnail") { await ClipAsync(request, response); return; }
 #endif
         if (path == "/api/clip") { await ClipAsync(request, response); return; }
@@ -113,6 +114,16 @@ public sealed class CameraSite : IAsyncDisposable
     private async Task HandlePostAsync(HttpRequest request, HttpResponse response, string path)
     {
 #if IOS
+        if (path is "/api/camera-clock" or "/api/camera-power")
+        {
+            if (request.Header("X-V380-Settings") != "1")
+            {
+                await ProblemAsync(response, 403, "Missing settings request header.");
+                return;
+            }
+            await CameraSettingsAsync(request, response);
+            return;
+        }
         if (path == "/api/save-recording" && request.Header("X-V380-Save") == "1")
         {
             await ClipAsync(request, response);
@@ -203,9 +214,53 @@ public sealed class CameraSite : IAsyncDisposable
             restarts = session.Restarts,
             activeQuality = session.UsingHd ? "hd" : "sd",
             diagnostics = session.Diagnostics.Snapshot(),
+#if IOS
+            power = session.Power,
+#endif
             lastError = session.LastError
         });
     }
+
+#if IOS
+    private async Task CameraSettingsAsync(HttpRequest request, HttpResponse response)
+    {
+        string kind = request.Path == "/api/camera-power" ? "Power" : "Clock";
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(19));
+            if (kind == "Power")
+            {
+                await response.SendJsonAsync(JsonSerializer.Serialize(await session.RefreshPowerAsync(timeout.Token)));
+                return;
+            }
+            CameraClock clock;
+            if (request.Method == "POST")
+            {
+                using var body = JsonDocument.Parse(request.Body);
+                if (body.RootElement.ValueKind != JsonValueKind.Object
+                    || !body.RootElement.TryGetProperty("offsetMinutes", out var item)
+                    || item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out int minutes)
+                    || minutes is < -720 or > 840 || minutes % 30 != 0)
+                {
+                    await ProblemAsync(response, 400, "Choose a whole-hour or half-hour UTC offset.");
+                    return;
+                }
+                clock = await session.SetClockAsync(TimeSpan.FromMinutes(minutes), timeout.Token);
+            }
+            else clock = await session.ReadClockAsync(timeout.Token);
+            await response.SendJsonAsync(JsonSerializer.Serialize(clock));
+        }
+        catch (JsonException) { await ProblemAsync(response, 400, "Unexpected settings data."); }
+        catch (OperationCanceledException) { await ProblemAsync(response, 503, $"{kind} request timed out."); }
+        catch (Exception ex)
+        {
+            session.Diagnostics.Note($"Camera {kind.ToLowerInvariant()} unavailable · {ex.GetType().Name}");
+            string detail = ex is InvalidOperationException or InvalidDataException ? ex.Message
+                : "The camera did not return a usable response.";
+            await ProblemAsync(response, 503, detail);
+        }
+    }
+#endif
 
     private async Task RecordingsAsync(HttpRequest request, HttpResponse response)
     {

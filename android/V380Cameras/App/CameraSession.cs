@@ -395,6 +395,44 @@ public sealed partial class CameraSession : IAsyncDisposable
         return current;
     }
 
+#if IOS
+    internal CameraPower? Power => client?.Power;
+
+    internal Task<CameraClock> ReadClockAsync(CancellationToken ct)
+    {
+        var connection = LanSettingsConnection();
+        return CameraClockProtocol.ReadAsync(connection.Endpoint, config.Port, (uint)config.DeviceId, connection.Ticket, ct);
+    }
+
+    private readonly SemaphoreSlim clockWrite = new(1, 1);
+
+    internal async Task<CameraClock> SetClockAsync(TimeSpan offset, CancellationToken ct)
+    {
+        var connection = LanSettingsConnection();
+        await clockWrite.WaitAsync(ct);
+        try
+        {
+            return await CameraClockProtocol.SetAsync(connection.Endpoint, config.Port,
+                (uint)config.DeviceId, connection.Ticket, offset, ct);
+        }
+        finally { clockWrite.Release(); }
+    }
+
+    internal async Task<CameraPower> RefreshPowerAsync(CancellationToken ct)
+    {
+        var connection = LanSettingsConnection();
+        var power = await CameraPowerProtocol.ReadAsync(connection.Endpoint, config.Password, ct);
+        connection.UpdatePower(power);
+        return connection.Power;
+    }
+
+    private V380Client LanSettingsConnection()
+    {
+        if (config.Remote) throw new InvalidOperationException("Open the camera’s local Wi-Fi entry to use this setting.");
+        return Connected();
+    }
+#endif
+
     public Task<SdRecordingList> ListRecordingsAsync(DateOnly date, CancellationToken ct)
         => Connected().ListRecordingsAsync(date, ct);
 

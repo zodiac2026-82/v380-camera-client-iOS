@@ -197,3 +197,11 @@ Open **V380 cloud diagnostics** on the camera dashboard. Enter your V380 Pro acc
 The experimental cloud requests are based on [HA-V380](https://github.com/AryanKedare/HA-V380/blob/main/custom_components/v380_cloud/account.py) and the MIT-licensed [ESP32 CCTV Bridge alarm tools](https://github.com/rakib-sikder/esp32-cctv-bridge/tree/main/cctv-vps). MQTT requires a trusted TLS certificate and an accepted subscription. If the broker rejects the diagnostic client ID, close V380 Pro and use **Live test with issued ID**. That option uses the ID exactly as issued and may briefly disconnect an existing live message session. Empty cloud history can coexist with a working live subscription. A test result applies to the account and camera tested.
 
 An always-on Wi-Fi ESP32 could relay confirmed MQTT alarms to a push gateway if it can validate the broker certificate and refresh its session credentials. For lock-screen notifications bearing this app's identity, the gateway would send APNs messages and the iPhone app would need a push-enabled provisioning profile. Keep the APNs signing key on the gateway. A notification service with its own iOS app can be used to test event delivery before adding native push support.
+
+## Camera battery and clock on iPhone
+
+Open the camera’s **Info** tab. Battery reports found in the live stream can appear beside the connection status. **Read power status** uses the encrypted LAN settings channel to ask for battery percentage and charging state. Some firmware does not answer this query. The app marks charging as unknown until it receives a power state.
+
+On the same Wi-Fi as the camera, open its **local** entry, then tap **Info → Read camera time**. Choose **Adelaide** or a custom whole-hour or half-hour UTC offset. **Set and verify camera time** writes the phone’s current time at that offset and checks the time and offset the camera returns. Firmware must advertise half-hour support before the app sends a half-hour setting.
+
+Adelaide uses UTC+09:30 in standard time and UTC+10:30 in daylight-saving time. The preset selects today’s offset. The camera stores a fixed offset, so apply it again after a seasonal change. Read the clock later to check whether the firmware keeps the setting after a sleep or reboot. Existing recording timestamps remain as recorded.

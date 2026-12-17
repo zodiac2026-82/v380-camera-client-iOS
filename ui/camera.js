@@ -630,12 +630,125 @@
     }
   });
 
+  function showPower(power) {
+    if (!cfg.framePlayback) return;
+    const percent = Number.isInteger(power?.Percentage) ? power.Percentage + '%' : '';
+    const status = power?.Status || '';
+    $('cameraBattery').textContent = percent || 'Waiting for a battery report';
+    $('cameraPower').textContent = status || 'Charging status unknown';
+    $('cameraPower').title = power?.StatusUpdatedAt ? 'Last read ' + new Date(power.StatusUpdatedAt).toLocaleTimeString() : '';
+    $('batteryBadge').textContent = [percent, status].filter(Boolean).join(' · ');
+    $('batteryBadge').hidden = !$('batteryBadge').textContent;
+  }
+
+  if (cfg.framePlayback) {
+    $('cameraSettings').hidden = false;
+    const editor = $('clockEditor');
+    const read = $('readClock');
+    const save = $('saveClock');
+    const select = $('clockZone');
+    const custom = $('customOffset');
+    const powerButton = $('refreshPower');
+    let clock;
+    let clockBusy = false;
+
+    async function settingsRequest(path, method, payload) {
+      const res = await fetch(path, {
+        method,
+        headers: { 'X-V380-Settings': '1', 'Content-Type': 'application/json' },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+        signal: AbortSignal.timeout(21000)
+      });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.detail || 'Camera did not respond.');
+      return result;
+    }
+
+    function formatOffset(minutes) {
+      return 'UTC' + (minutes < 0 ? '−' : '+') +
+        String(Math.floor(Math.abs(minutes) / 60)).padStart(2, '0') + ':' +
+        String(Math.abs(minutes) % 60).padStart(2, '0');
+    }
+
+    function chosenOffset() {
+      let text = custom.value.trim();
+      if (select.value === 'adelaide') {
+        const parts = new Intl.DateTimeFormat('en-AU', {
+          timeZone: 'Australia/Adelaide', timeZoneName: 'longOffset'
+        }).formatToParts(new Date());
+        text = (parts.find(part => part.type === 'timeZoneName')?.value || '').replace(/^GMT/, '');
+      }
+      const match = /^([+−-])(\d{1,2}):(00|30)$/.exec(text);
+      if (!match) return null;
+      const offset = (match[1] === '+' ? 1 : -1) * (+match[2] * 60 + +match[3]);
+      return offset >= -720 && offset <= 840 ? offset : null;
+    }
+
+    function previewClock() {
+      custom.hidden = select.value !== 'custom';
+      const offset = chosenOffset();
+      const supported = offset !== null && (offset % 60 === 0 || clock?.SupportsHalfHours);
+      save.disabled = clockBusy || !clock || !supported;
+      $('clockPreview').textContent = offset === null ? 'Enter a whole or half-hour offset such as +10:30.'
+        : !supported ? 'The camera did not report half-hour timezone support.'
+        : 'Selected offset · ' + formatOffset(offset);
+    }
+
+    function showClock(value, saved) {
+      clock = value;
+      editor.hidden = false;
+      $('clockStatus').textContent = (saved ? 'Verified camera time · ' : 'Camera time · ')
+        + value.WallTime.replace('T', ' ')
+        + (value.ZoneEnabled ? ' · ' + formatOffset(value.OffsetMinutes) : ' · Stored timezone disabled');
+      previewClock();
+    }
+
+    async function loadClock(write) {
+      let payload;
+      if (write) {
+        const offset = chosenOffset();
+        if (offset === null) return;
+        payload = { offsetMinutes: offset };
+      }
+      clockBusy = read.disabled = save.disabled = true;
+      $('clockStatus').textContent = write ? 'Setting and verifying camera time…' : 'Reading camera time…';
+      try {
+        showClock(await settingsRequest('/api/camera-clock', write ? 'POST' : 'GET', payload), write);
+      } catch (error) {
+        $('clockStatus').textContent = error.message;
+      } finally {
+        clockBusy = read.disabled = false;
+        if (clock) previewClock();
+      }
+    }
+
+    if (cfg.remote) {
+      read.disabled = powerButton.disabled = true;
+      $('clockStatus').textContent = 'Open this camera’s local Wi-Fi entry to read or set its clock.';
+      $('powerMessage').textContent = 'Open the local Wi-Fi entry to query charging status.';
+    }
+    read.onclick = () => loadClock(false);
+    save.onclick = () => loadClock(true);
+    select.onchange = custom.oninput = previewClock;
+    powerButton.onclick = async () => {
+      powerButton.disabled = true;
+      $('powerMessage').textContent = 'Reading camera power status…';
+      try {
+        showPower(await settingsRequest('/api/camera-power', 'POST'));
+        $('powerMessage').textContent = 'Camera reported its power status.';
+      } catch (error) {
+        $('powerMessage').textContent = error.message;
+      } finally { powerButton.disabled = false; }
+    };
+  }
+
   async function pollHealth() {
     try {
       if (document.hidden) return;
       const res = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
       if (!res.ok) throw new Error();
       const data = await res.json();
+      showPower(data.power);
       showDiagnostics(data);
       if (liveFailures && data.diagnostics) setStatus(pendingStatus, 'warn');
       else if (!liveFailures && data.videoFresh) setStatus('live', 'ok');
