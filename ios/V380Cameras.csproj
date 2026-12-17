@@ -20,6 +20,8 @@
     <TrimmerRootAssembly Include="$(AssemblyName)" />
     <Compile Include="$(SharedRoot)/Core/*.cs;$(SharedRoot)/Http/*.cs;$(SharedRoot)/App/*.cs;$(SharedRoot)/Media/*.cs"
              Exclude="$(SharedRoot)/App/SecretProtector.cs;$(SharedRoot)/Media/VideoDecoder.cs" />
+    <ImageAsset Remove="Assets.xcassets/**/*" />
+    <ImageAsset Include="Assets.xcassets/**/*" />
     <BundleResource Include="../ui/**/*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

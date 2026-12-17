@@ -40,6 +40,7 @@ async Task Serve(bool cloud)
     var accepted = new byte[256];
     Put(accepted, 0, 1168);
     Put(accepted, 4, 1001);
+    if (cloud) accepted[12] = 31;
     Put(accepted, 13, 42);
     Put(accepted, 17, 123);
     await auth.GetStream().WriteAsync(accepted.AsMemory(0, 24), ct);
@@ -110,11 +111,27 @@ async Task Serve(bool cloud)
     Put(audio, 26, 256);
     audio[34] = 0x21;
     await stream.WriteAsync(audio, ct);
+    // One 60 ms G.711 A-law packet, plain on LAN and ticket-encrypted on relay.
+    var packet26 = new byte[30 + 480];
+    packet26[0] = 0x7f;
+    Put(packet26, 4, 502);
+    packet26[12] = 26;
+    Put(packet26, 26, 480);
+    packet26.AsSpan(30).Fill(0xd5);
+    packet26[31] = 0x55;
+    packet26[32] = 0xaa;
+    if (cloud)
+    {
+        using var aes = System.Security.Cryptography.Aes.Create();
+        aes.Key = Convert.FromHexString("2A0000005C79142C46238161F00D8082");
+        aes.EncryptEcb(packet26.AsSpan(30), System.Security.Cryptography.PaddingMode.None).CopyTo(packet26, 30);
+    }
+    await stream.WriteAsync(packet26, ct);
     if (cloud)
     {
         await stream.WriteAsync(new byte[] {0x6f, 7, 0, 0, 0, 0, 0, 0}, ct);
         await stream.ReadExactlyAsync(header, ct);
-        Check(header[4] == 2 && header[5] == 7 && Get(header, 8) == 2 && header[23] == 201, "relay ack");
+        Check(header[4] == 2 && header[5] == 7 && Get(header, 8) == 3 && header[23] == 202, "relay ack");
         await stream.WriteAsync(new byte[] {0xef, 0, 0, 0, 0, 0, 0, 0}, ct);
     }
 }
@@ -139,14 +156,16 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
         if (frame.IsAudio)
         {
             var pcm = camera.DecodeRecordingAudio(frame, decoder);
-            Check(pcm.Length == 1010 && pcm.Take(6).SequenceEqual(new byte[] {0,0,1,0,4,0}), "SD block audio");
+            if (frame.Type == 26)
+                Check(pcm.Length == 960 && pcm.Take(6).SequenceEqual(new byte[] {8,0,248,255,0,126}), "480-byte A-law audio");
+            else Check(pcm.Length == 1010 && pcm.Take(6).SequenceEqual(new byte[] {0,0,1,0,4,0}), "SD block audio");
             count++;
             continue;
         }
         Check(frame.IsKey && frame.Data.Length == 6, "playback keyframe");
         count++;
     }
-    Check(count == 2, "playback frame count");
+    Check(count == 3, "playback frame count");
     Check(camera.DecodeRecordingAudio(new(21,0,0,0,[1,2]), decoder).SequenceEqual(new byte[] {1,2}), "PCM16");
     Check(camera.DecodeRecordingAudio(new(24,0,0,0,[1,2]), decoder).Length == 0, "unsupported audio");
     await server;

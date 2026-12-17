@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../android/V380Cameras/Core/*.cs" />
+    <Compile Include="../../android/V380Cameras/Core/*.cs;../../android/V380Cameras/Media/AlawCodec.cs" />
   </ItemGroup>
 </Project>

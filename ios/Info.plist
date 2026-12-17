@@ -11,6 +11,7 @@
   </array>
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+  <key>XSAppIconAssets</key><string>Assets.xcassets/AppIcon.appiconset</string>
   <key>UILaunchScreen</key><dict/>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Connect to your V380 camera over Wi-Fi to show live video and recordings from its SD card.</string>

@@ -952,12 +952,16 @@ namespace V380Decoder.src
         {
             var data = frame.Data;
             if (data.Length == 0 || data.Length > 65536 ||
-                frame.Type is not (SdPlaybackFrame.AudioPcm or SdPlaybackFrame.AudioAdpcm))
+                frame.Type is not (SdPlaybackFrame.AudioPcm or SdPlaybackFrame.AudioAdpcm or SdPlaybackFrame.AudioAlaw))
                 return Array.Empty<byte>();
 
             bool plainBlock = frame.Type == SdPlaybackFrame.AudioAdpcm &&
                 data.Length % ImaAdpcm.BlockBytes == 0 && ImaAdpcm.HasHeader(data);
             if (deviceVersion > 30 && !plainBlock) DecryptAudioFrame(data, data.Length);
+            // TFV2 type 26 matches live 0x1a. The SD reader already stripped
+            // the 22-byte media header. Each A-law byte represents one sample.
+            if (frame.Type == SdPlaybackFrame.AudioAlaw)
+                return V380Cameras.Media.AlawCodec.Decode(data);
             if (frame.Type == SdPlaybackFrame.AudioPcm)
                 return data.Length % 2 == 0 ? data : Array.Empty<byte>();
             return decoder.DecodePacket(data, deviceVersion > 30 || plainBlock);

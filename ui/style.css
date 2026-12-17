@@ -309,3 +309,8 @@ body.home main { padding-top: 16px; }
 .event-badge.blue { color: #63b2ff; }
 .event-badge.alarm { color: #ff6868; }
 .clip-tile .event-badge { position: absolute; bottom: 3px; left: 3px; }
+#eventNotice[hidden], #watchCard[hidden] { display: none; }
+#eventNotice { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 94vw; z-index: 50; background: #153559; border-color: #63b2ff; }
+#recentEvents { display: grid; gap: 6px; }
+#recentEvents .btn { justify-content: flex-start; gap: 8px; }

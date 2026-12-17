@@ -18,10 +18,11 @@ public sealed record SdPlaybackFrame(ushort Type, ushort Width, ushort Height, u
     public const ushort VideoDeltaFrame = 51;
     public const ushort AudioPcm = 21;
     public const ushort AudioAdpcm = 22;
+    public const ushort AudioAlaw = 26;
 
     public bool IsKey => Type is 0 or 40 or 50 or 52;
     public bool IsVideo => IsKey || Type is 1 or 41 or 51 or 53;
-    public bool IsAudio => Type is AudioPcm or AudioAdpcm or 24 or 25 or 26;
+    public bool IsAudio => Type is AudioPcm or AudioAdpcm or 24 or 25 or AudioAlaw;
 }
 
 /// <summary>

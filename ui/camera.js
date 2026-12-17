@@ -408,6 +408,96 @@
     }
   }
 
+  // These are camera SD triggers. The vendor account event feed is separate.
+  if (nativePlayer) {
+    $('watchCard').hidden = false;
+    const watch = $('watchEvents');
+    const notice = $('eventNotice');
+    const state = $('watchStatus');
+    const recent = $('recentEvents');
+    let timer, hide, pending, day, seen;
+    const key = clip => clip.Id + '-' + clip.StartRaw;
+
+    function openEvent(clip) {
+      notice.hidden = true;
+      stopPlayback();
+      nativePlayer.clear();
+      clipDate.value = clip.StartLocal.slice(0, 10);
+      clipList.dataset.loaded = '1';
+      $('eventLegend').replaceChildren();
+      clipStatus.textContent = triggerName(clip.EventType) + ' · Reload to see all recordings.';
+      const cell = tile(clip);
+      clipList.replaceChildren(cell);
+      selectTab('recordings');
+      playClip(clip, cell.querySelector('button'));
+    }
+
+    async function checkEvents() {
+      if (!watch.checked || document.hidden || pending) return;
+      if (!$('panel-recordings').hidden) {
+        state.textContent = 'Checks paused while browsing recordings.';
+        return;
+      }
+      const today = dateInput(new Date());
+      const job = pending = new AbortController();
+      const deadline = setTimeout(() => job.abort(), 40000);
+      try {
+        const res = await fetch('/api/recordings?date=' + today, { signal: job.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        if (pending !== job || document.hidden) return;
+        const events = data.Recordings.filter(c => c.EventType === 2 || c.EventType === 3)
+          .sort((a, b) => b.StartRaw - a.StartRaw);
+        if (day !== today) {
+          day = today;
+          seen = new Set(events.map(key));
+        }
+        const fresh = events.filter(c => !seen.has(key(c)));
+        for (const c of fresh) seen.add(key(c));
+        recent.replaceChildren();
+        for (const c of events.slice(0, 8)) {
+          const button = document.createElement('button');
+          button.className = 'btn';
+          button.append(eventBadge(c.EventType), triggerName(c.EventType) + ' · ' + timeOfDay(c.StartLocal, true), ' ▶');
+          button.onclick = () => openEvent(c);
+          recent.append(button);
+        }
+        state.textContent = events.length + ' events today · Checked ' + new Date().toLocaleTimeString();
+        if (fresh.length && $('panel-recordings').hidden) {
+          const clip = fresh[0];
+          notice.textContent = triggerName(clip.EventType) + ' · ' + timeOfDay(clip.StartLocal, true) + ' · View clip';
+          notice.onclick = () => openEvent(clip);
+          notice.hidden = false;
+          clearTimeout(hide);
+          hide = setTimeout(() => notice.hidden = true, 12000);
+        }
+      } catch {
+        if (pending === job) state.textContent = 'SD check failed. Retrying in one minute.';
+      } finally {
+        clearTimeout(deadline);
+        if (pending === job) pending = null;
+      }
+    }
+
+    watch.onchange = () => {
+      clearInterval(timer);
+      pending?.abort();
+      pending = null;
+      notice.hidden = true;
+      day = null;
+      recent.replaceChildren();
+      state.textContent = watch.checked ? 'Checking SD card…' : '';
+      if (watch.checked) {
+        checkEvents();
+        timer = setInterval(checkEvents, 60000);
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) checkEvents();
+      else { pending?.abort(); pending = null; notice.hidden = true; }
+    });
+  }
+
   function shiftDay(days) {
     const d = new Date(clipDate.value + 'T12:00:00');
     if (Number.isNaN(d.getTime())) return;

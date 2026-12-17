@@ -69,12 +69,15 @@ public sealed partial class CameraSession
             int position = offset * 1000;
             int sent = 0;
             var audioTypes = new HashSet<ushort>();
-            bool sentAudio = false;
+            int audioPackets = 0;
+            int peak = 0;
+            int retries = 0;
             // Some LAN cameras stop after 400 packets. Reopen at the last second
             // and decode the overlapping GOP without displaying duplicate frames.
             for (int chunk = 0; chunk < 100 && position < duration * 1000; chunk++)
             {
                 int before = sent;
+                int previousPosition = position;
                 int seek = position / 1000;
                 await using var reader = await SdPlaybackSession.OpenAsync(camera.Endpoint, config.Port,
                     (uint)config.DeviceId, camera.Ticket, segment, start + (uint)seek, ct,
@@ -109,8 +112,14 @@ public sealed partial class CameraSession
                             if (audioMs < position - 1000 || audioMs > position + 1000) audioMs = position;
                             if (save) await writer!.AppendAudioAsync(pcm, audioMs - firstSavedMs, ct);
                             else await SendPacketAsync(pcm, (int)Math.Max(0, audioMs), true);
-                            if (!sentAudio) Diagnostics.Note("SD audio sent · PCM 8 kHz mono");
-                            sentAudio = true;
+                            if (++audioPackets <= 16)
+                            {
+                                for (int i = 0; i < pcm.Length; i += 2)
+                                    peak = Math.Max(peak, Math.Abs((int)BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(i))));
+                                if (audioPackets == 1)
+                                    Diagnostics.Note($"SD audio · {(frame.Type == SdPlaybackFrame.AudioAlaw ? "G.711 A-law → " : "")}PCM 8 kHz · {(save ? "MP4" : "player")} · firmware {camera.DeviceVersion}");
+                                if (audioPackets == 16) Diagnostics.Note($"SD audio · first 16 packets peak {peak}/32768");
+                            }
                             continue;
                         }
                         if (!frame.IsVideo) continue;
@@ -192,7 +201,15 @@ public sealed partial class CameraSession
                             $"No decoded picture ({reader.MediaPackets} packets, {videoCount} video frames, {reader.InvalidVideoFrames} invalid).");
                 }
                 finally { decoder?.Dispose(); }
-                if (position >= duration * 1000 - 1500 || config.Remote || reader.MediaPackets < 400) break;
+                if (position >= duration * 1000 - 1500) break;
+                if (config.Remote)
+                {
+                    // A relay can close a healthy stream well before the indexed end.
+                    if (position <= previousPosition || retries >= 2) break;
+                    Diagnostics.Note($"SD relay ended early · retry {++retries} at {position / 1000} s");
+                    await Task.Delay(300, ct);
+                }
+                else if (reader.MediaPackets < 400) break;
             }
             ct.ThrowIfCancellationRequested();
             if (save)
@@ -209,7 +226,7 @@ public sealed partial class CameraSession
                 for (int n = 2; File.Exists(Path.Combine(folder, name)); n++)
                     name = $"V380-{stamp} ({n}).mp4";
                 File.Move(temp!, Path.Combine(folder, name));
-                Diagnostics.Note($"SD download complete · {sent} pictures");
+                Diagnostics.Note($"SD download complete · {sent} pictures · {audioPackets} audio packets");
                 await response.WriteAsync(System.Text.Encoding.UTF8.GetBytes($"saved {name}\n"));
                 return;
             }

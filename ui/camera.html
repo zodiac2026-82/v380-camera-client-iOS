@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
+<button type="button" id="eventNotice" class="btn" aria-live="polite" hidden></button>
 <header class="topbar">
   <a class="icon-btn" href="/" id="homeLink" aria-label="All cameras">&#8249;</a>
   <div class="titles">
@@ -117,6 +118,15 @@
   </section>
 
   <section class="panel" id="panel-alarm" role="tabpanel" aria-labelledby="tab-alarm" hidden>
+    <div class="card" id="watchCard" hidden>
+      <div class="row">
+        <h2>In-app alerts</h2>
+        <label class="switch"><input type="checkbox" id="watchEvents" aria-label="Watch for new motion and alarm clips"><span></span></label>
+      </div>
+      <p class="hint">Check today’s SD card every minute for new motion and alarm clips while this camera page is open. Uses camera power and data. No lock screen alerts.</p>
+      <p class="hint" id="watchStatus" role="status"></p>
+      <div id="recentEvents"></div>
+    </div>
     <div class="card">
       <h2>Motion alarm</h2>
       <p class="hint" id="alarmStatus">Reading settings from the camera…</p>
