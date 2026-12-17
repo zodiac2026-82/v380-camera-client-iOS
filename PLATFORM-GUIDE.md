@@ -200,7 +200,7 @@ An always-on Wi-Fi ESP32 could relay confirmed MQTT alarms to a push gateway if 
 
 ## Camera battery and clock on iPhone
 
-Open the camera’s **Info** tab. Battery reports found in the live stream can appear beside the connection status. **Read power status** uses the encrypted LAN settings channel to ask for battery percentage and charging state. Some firmware does not answer this query. The app marks charging as unknown until it receives a power state.
+Open the camera’s **Info** tab. The live picture overlays the last battery percentage reported by the camera. A bolt appears when the camera reports charging. The overlay also works over the V380 relay when it forwards the battery report. **Read power status** uses the encrypted LAN settings channel to ask for battery percentage and charging state. Some firmware does not answer this query. The app marks charging as unknown until it receives a power state. The fork uses a separate LAN channel for explicit power queries and clock settings. Remote clock and power commands would need support for the vendor’s remote settings protocol.
 
 On the same Wi-Fi as the camera, open its **local** entry, then tap **Info → Read camera time**. Choose **Adelaide** or a custom whole-hour or half-hour UTC offset. **Set and verify camera time** writes the phone’s current time at that offset and checks the time and offset the camera returns. Firmware must advertise half-hour support before the app sends a half-hour setting.
 

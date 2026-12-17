@@ -632,13 +632,24 @@
 
   function showPower(power) {
     if (!cfg.framePlayback) return;
-    const percent = Number.isInteger(power?.Percentage) ? power.Percentage + '%' : '';
+    const level = power?.Percentage;
+    const hasLevel = Number.isInteger(level) && level >= 0 && level <= 100;
+    const percent = hasLevel ? level + '%' : '';
     const status = power?.Status || '';
     $('cameraBattery').textContent = percent || 'Waiting for a battery report';
     $('cameraPower').textContent = status || 'Charging status unknown';
     $('cameraPower').title = power?.StatusUpdatedAt ? 'Last read ' + new Date(power.StatusUpdatedAt).toLocaleTimeString() : '';
-    $('batteryBadge').textContent = [percent, status].filter(Boolean).join(' · ');
-    $('batteryBadge').hidden = !$('batteryBadge').textContent;
+    const badge = $('batteryBadge');
+    const charging = status === 'Charging';
+    badge.hidden = !hasLevel && !charging;
+    $('batteryPercent').textContent = percent || (charging ? 'Charging' : '');
+    $('batteryFill').style.width = hasLevel ? percent : '0%';
+    $('batteryBolt').hidden = !charging;
+    badge.dataset.low = String(hasLevel && level <= 20);
+    badge.setAttribute('aria-label', [
+      hasLevel ? 'Camera battery ' + percent : 'Camera battery level unavailable',
+      status || 'charging status unknown'
+    ].join(', '));
   }
 
   if (cfg.framePlayback) {

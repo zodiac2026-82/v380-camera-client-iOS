@@ -20,7 +20,6 @@
   <div class="titles">
     <h1 id="camName">Camera</h1>
     <span class="pill" id="statusPill">connecting</span>
-    <span class="battery-label" id="batteryBadge" hidden></span>
   </div>
   <button class="icon-btn" id="reloadBtn" type="button" aria-label="Reconnect">&#8635;</button>
 </header>
@@ -29,7 +28,14 @@
   <section class="stage" id="stage">
     <img id="liveFrame" style="visibility:hidden" alt="Live view from the camera">
     <div class="stage-badges">
-      <span class="badge live" id="liveBadge" hidden>LIVE</span>
+      <div class="stage-status">
+        <span class="badge live" id="liveBadge" hidden>LIVE</span>
+        <span class="badge battery-badge" id="batteryBadge" role="img" hidden>
+          <span class="battery-meter" aria-hidden="true"><span id="batteryFill"></span></span>
+          <span id="batteryPercent" aria-hidden="true"></span>
+          <span class="battery-bolt" id="batteryBolt" aria-hidden="true" hidden></span>
+        </span>
+      </div>
       <span class="badge" id="clock">--:--:--</span>
     </div>
     <div class="stage-overlay" id="stageOverlay">Connecting to camera…</div>

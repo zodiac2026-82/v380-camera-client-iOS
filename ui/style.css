@@ -73,7 +73,8 @@ main { padding: 12px 12px 96px; max-width: 780px; margin: 0 auto; }
   display: grid; place-items: center;
 }
 .stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.stage-badges { position: absolute; inset: 10px 10px auto 10px; display: flex; justify-content: space-between; pointer-events: none; }
+.stage-badges { position: absolute; inset: 10px 10px auto 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none; }
+.stage-status { display: flex; align-items: center; gap: 6px; }
 .badge { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; padding: 4px 8px; border-radius: 999px; background: rgba(0,0,0,0.55); color: #dfe8f2; }
 .badge.live { color: #fff; background: rgba(239, 83, 80, 0.85); }
 .stage-overlay {
@@ -318,7 +319,18 @@ body.home main { padding-top: 16px; }
 #cloudDiagnostics { margin-top: 14px; }
 #cloudDiagnostics[hidden] { display: none; }
 
-.battery-label { margin-left: .5rem; font-size: .8rem; color: var(--accent); }
+.battery-badge { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  min-height: 24px; color: #f2f7fc; background: rgba(7, 14, 22, .84); letter-spacing: 0;
+  font-size: 12px; font-variant-numeric: tabular-nums; }
+.battery-meter { position: relative; display: inline-block; width: 22px; height: 11px; flex: none;
+  border: 1px solid currentColor; border-radius: 3px; padding: 1px; margin-right: 2px; }
+.battery-meter::after { content: ""; position: absolute; top: 2px; right: -3px;
+  width: 2px; height: 5px; background: currentColor; border-radius: 0 1px 1px 0; }
+#batteryFill { display: block; width: 0; height: 100%; background: #6ce6b0; border-radius: 1px; }
+.battery-badge[data-low="true"] #batteryFill { background: #f69a77; }
+.battery-bolt { width: 8px; height: 12px; flex: none; background: #ffd47b;
+  clip-path: polygon(60% 0, 8% 57%, 44% 57%, 32% 100%, 97% 37%, 59% 37%); }
+.battery-bolt[hidden] { display: none; }
 #clockEditor { margin-top: .8rem; }
 #clockZone, #customOffset { margin-top: .4rem; width: 100%; }
 #clockEditor[hidden], #customOffset[hidden], #cameraSettings[hidden], #batteryBadge[hidden] { display: none; }
