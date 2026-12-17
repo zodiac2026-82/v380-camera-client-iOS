@@ -917,6 +917,15 @@ namespace V380Decoder.src
             return null;
         }
 
+        internal void DecodeRecording(byte[] data)
+        {
+            if (deviceVersion > 30 && !StartsWithNal(data))
+                DecryptVideoFrame(data, data.Length);
+        }
+
+        private static bool StartsWithNal(byte[] data) =>
+            data.AsSpan().StartsWith(new byte[] { 0, 0, 0, 1 }) || data.AsSpan().StartsWith(new byte[] { 0, 0, 1 });
+
         private void DecryptVideoFrame(byte[] data, int length)
         {
             using var aes = Aes.Create();
@@ -1128,7 +1137,7 @@ namespace V380Decoder.src
             return SendData(streamStream, payload);
         }
 
-        public Task<SdRecordingList> ListRecordingsAsync(DateOnly date, CancellationToken ct) => SdCardProtocol.ListAsync(ip, port, deviceId, authTicket, date, ct);
+        public Task<SdRecordingList> ListRecordingsAsync(DateOnly date, CancellationToken ct) => SdCardProtocol.ListAsync(ip, port, deviceId, authTicket, date, ct, source == SourceStream.Cloud);
 
         public Task<AlarmConfig> ReadAlarmConfigAsync(CancellationToken ct) => AlarmConfigProtocol.ReadAsync(ip, port, deviceId, authTicket, ct);
 

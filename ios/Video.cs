@@ -1,9 +1,9 @@
 using AVFoundation;
-using CoreImage;
+using ImageIO;
 using CoreMedia;
 using CoreVideo;
 using Foundation;
-using UIKit;
+using V380Decoder.src;
 using VideoToolbox;
 
 namespace V380Cameras.Media;
@@ -31,7 +31,7 @@ internal sealed class VideoFormat : IDisposable
     public CMSampleBuffer Sample(byte[] frame, bool key, long milliseconds)
     {
         var data = VideoPackets.ToSample(frame, hevc);
-        using var block = CMBlockBuffer.FromMemoryBlock(data, 0, 0, out var error)
+        using var block = CMBlockBuffer.FromMemoryBlock(data, 0, CMBlockBufferFlags.AssureMemoryNow, out var error)
             ?? throw new InvalidOperationException($"Video buffer: {error}");
         var timing = new CMSampleTimingInfo
         {
@@ -51,7 +51,11 @@ internal sealed class VideoFormat : IDisposable
 internal sealed class VideoDecoder(int width, int height, bool hevc, int targetFps,
     int jpegQuality, Action<byte[]> onJpeg) : IDisposable
 {
-    private readonly CIContext context = CIContext.Create();
+    public required ConnectionTrace Trace { get; init; }
+    private bool receivedBuffer;
+    private int submissions;
+    private string? lastIssue;
+    private readonly CGImageDestinationOptions options = new() { LossyCompressionQuality = jpegQuality / 100f };
     private readonly object gate = new();
     private VideoFormat? format;
     private VTDecompressionSession? decoder;
@@ -65,30 +69,79 @@ internal sealed class VideoDecoder(int width, int height, bool hevc, int targetF
             if (disposed) return;
             using var pool = new NSAutoreleasePool();
             format ??= new VideoFormat(frame, hevc);
-            decoder ??= VTDecompressionSession.Create(Output, format.Description, null, null)
-                ?? throw new InvalidOperationException($"Cannot decode {width}x{height}");
+            if (decoder == null)
+            {
+                // Ask for an interleaved surface that Core Graphics can read directly.
+                var attributes = new CVPixelBufferAttributes
+                {
+                    PixelFormatType = CVPixelFormatType.CV32BGRA,
+                    CGImageCompatibility = true,
+                    CGBitmapContextCompatibility = true
+                };
+                decoder = VTDecompressionSession.Create(Output, format.Description, null, attributes)
+                    ?? VTDecompressionSession.Create(Output, format.Description, null, null)
+                    ?? throw new InvalidOperationException($"Cannot decode {width}x{height}");
+                var size = format.Description.Dimensions;
+                Trace.Step($"VideoToolbox ready · {size.Width}×{size.Height}");
+            }
             using var sample = format.Sample(frame, key, Environment.TickCount64);
-            var status = decoder.DecodeFrame(sample, 0, IntPtr.Zero, out _);
-            if (status != 0) throw new InvalidOperationException(status.ToString());
+            var status = decoder.DecodeFrame(sample, 0, IntPtr.Zero, out var flags);
+            if (status != 0)
+            {
+                Problem($"VideoToolbox input {status} ({(int)status})");
+                throw new InvalidOperationException(status.ToString());
+            }
+            if (++submissions == 60 && !receivedBuffer)
+                Problem($"No pixel buffer after 60 frames · {flags}");
         }
+    }
+
+    private void Problem(string issue)
+    {
+        if (issue == lastIssue) return;
+        lastIssue = issue;
+        Trace.Fail(issue);
     }
 
     private void Output(IntPtr source, VTStatus status, VTDecodeInfoFlags flags,
         CVImageBuffer? buffer, CMTime pts, CMTime duration)
     {
-        if (status != 0 || buffer == null || Environment.TickCount64 < nextFrame) return;
-        nextFrame = Environment.TickCount64 + 1000 / targetFps;
         try
         {
+            if (status != 0 || buffer is not CVPixelBuffer pixels)
+            {
+                Problem($"VideoToolbox output {status} ({(int)status}) · {flags} · no usable pixels");
+                return;
+            }
+            if (!receivedBuffer)
+            {
+                receivedBuffer = true;
+                Trace.Step($"Decoded pixels · {pixels.Width}×{pixels.Height}");
+            }
+            long now = Environment.TickCount64;
+            if (now < nextFrame) return;
+            nextFrame = now + 1000 / targetFps;
             using var pool = new NSAutoreleasePool();
-            using var image = CIImage.FromImageBuffer(buffer);
-            using var cg = context.CreateCGImage(image, image.Extent);
-            if (cg == null) return;
-            using var ui = UIImage.FromImage(cg);
-            using var jpeg = ui.AsJPEG(jpegQuality / 100f);
-            if (jpeg != null) onJpeg(jpeg.ToArray());
+            var result = VTUtilities.ToCGImage(pixels, out var image);
+            using var cg = image;
+            if (result != 0 || cg == null)
+            {
+                Problem($"Pixel conversion failed · {result} ({(int)result})");
+                return;
+            }
+            using var bytes = new NSMutableData();
+            using var writer = CGImageDestination.Create(bytes, "public.jpeg", 1, null);
+            if (writer == null) { Problem("JPEG writer unavailable"); return; }
+            writer.AddImage(cg, options);
+            if (!writer.Close() || bytes.Length == 0) { Problem("JPEG encoding failed"); return; }
+            onJpeg(bytes.ToArray());
+            lastIssue = null;
         }
-        catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+        catch (Exception ex)
+        {
+            // Exceptions must not escape the native VideoToolbox callback.
+            Problem("Video output · " + ConnectionTrace.Describe(ex));
+        }
     }
 
     public void Dispose()
@@ -99,7 +152,7 @@ internal sealed class VideoDecoder(int width, int height, bool hevc, int targetF
             disposed = true;
             decoder?.Dispose();
             format?.Dispose();
-            context.Dispose();
+            options.Dictionary.Dispose();
         }
     }
 }

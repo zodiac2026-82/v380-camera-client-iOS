@@ -32,7 +32,7 @@ public static class ClipExporter
     public static async Task ExportAsync(
         string host, int port, uint deviceId, uint ticket,
         uint segmentId, uint startRaw, int durationSeconds,
-        string outputPath, CancellationToken cancellationToken)
+        string outputPath, CancellationToken cancellationToken, Action<byte[]>? relayDecoder = null)
     {
         if (!await Gate.WaitAsync(0, cancellationToken))
             throw new InvalidOperationException("Another SD clip is already streaming from this camera");
@@ -40,7 +40,7 @@ public static class ClipExporter
         try
         {
             await ExportCoreAsync(host, port, deviceId, ticket, segmentId, startRaw,
-                Math.Clamp(durationSeconds, 1, 600), outputPath, cancellationToken);
+                Math.Clamp(durationSeconds, 1, 600), outputPath, cancellationToken, relayDecoder);
         }
         catch
         {
@@ -56,7 +56,7 @@ public static class ClipExporter
     private static async Task ExportCoreAsync(
         string host, int port, uint deviceId, uint ticket,
         uint segmentId, uint startRaw, int durationSeconds,
-        string outputPath, CancellationToken cancellationToken)
+        string outputPath, CancellationToken cancellationToken, Action<byte[]>? relayDecoder = null)
     {
 #if IOS
         ClipWriter? muxer = null;
@@ -85,13 +85,14 @@ public static class ClipExporter
                 try
                 {
                     session = await SdPlaybackSession.OpenAsync(
-                        host, port, deviceId, ticket, segmentId, (uint)seekRaw, cancellationToken);
+                        host, port, deviceId, ticket, segmentId, (uint)seekRaw, cancellationToken, relayDecoder);
 
-                    await foreach (var frame in session.ReadFramesAsync(cancellationToken, TimeSpan.FromSeconds(2.5)))
+                    await foreach (var frame in session.ReadFramesAsync(cancellationToken, TimeSpan.FromSeconds(relayDecoder == null ? 2.5 : 15)))
                     {
                         if (frame.IsVideo)
                         {
                             if (haveBaseline && frame.TimestampMs <= lastVideoMs) continue;
+                            if (muxer == null && !frame.IsKey) continue;
                             bool first = !haveBaseline;
                             if (first)
                             {
@@ -104,7 +105,6 @@ public static class ClipExporter
                             // key frame double as the track's csd.
                             if (muxer == null)
                             {
-                                if (frame.Type != SdPlaybackFrame.VideoKeyFrame) continue;
                                 hevc = !LooksLikeH264(frame.Data);
 #if IOS
                                 muxer = new ClipWriter(outputPath, frame.Data, hevc);
@@ -141,7 +141,7 @@ public static class ClipExporter
 
                             lastVideoMs = frame.TimestampMs;
 #if IOS
-                            await muxer.AppendAsync(frame.Data, frame.Type == SdPlaybackFrame.VideoKeyFrame,
+                            await muxer.AppendAsync(frame.Data, frame.IsKey,
                                 (long)(frame.TimestampMs - baselineMs), cancellationToken);
 #else
                             // MediaMuxer expects AVCC (length-prefixed) NAL units,
@@ -152,7 +152,7 @@ public static class ClipExporter
                                 Offset = 0,
                                 Size = avcc.Length,
                                 PresentationTimeUs = (long)(frame.TimestampMs - baselineMs) * 1000L,
-                                Flags = frame.Type == SdPlaybackFrame.VideoKeyFrame
+                                Flags = frame.IsKey
                                     ? MediaCodecBufferFlags.KeyFrame
                                     : 0
                             };
@@ -168,15 +168,17 @@ public static class ClipExporter
                             }
                         }
 
-                        if (session.MediaPackets >= PacketsPerChunk) break;
+                        if (relayDecoder == null && session.MediaPackets >= PacketsPerChunk) break;
                     }
                 }
                 catch (IOException ex) when (!cancellationToken.IsCancellationRequested)
                 {
+                    if (relayDecoder != null && samples == 0) throw;
                     LogUtils.debug($"[CLIP] chunk ended: {ex.Message}");
                 }
                 catch (InvalidDataException ex) when (!cancellationToken.IsCancellationRequested)
                 {
+                    if (relayDecoder != null && samples == 0) throw;
                     LogUtils.debug($"[CLIP] chunk rejected: {ex.Message}");
                 }
                 finally
@@ -184,7 +186,7 @@ public static class ClipExporter
                     if (session != null) await session.DisposeAsync();
                 }
 
-                if (reachedEnd || !progressed) break;
+                if (reachedEnd || !progressed || relayDecoder != null) break;
 
                 // Ask for the exact second of the last received frame. The camera
                 // rewinds to the key frame at or before that time, so the next

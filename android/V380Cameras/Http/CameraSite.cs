@@ -182,6 +182,7 @@ public sealed class CameraSite : IAsyncDisposable
             frameAgeSeconds = session.FrameAgeSeconds,
             state = session.State,
             restarts = session.Restarts,
+            activeQuality = session.UsingHd ? "hd" : "sd",
             diagnostics = session.Diagnostics.Snapshot(),
             lastError = session.LastError
         });
@@ -198,12 +199,17 @@ public sealed class CameraSite : IAsyncDisposable
 
         try
         {
+            session.Diagnostics.Note("Searching SD card");
             var list = await session.ListRecordingsAsync(date, CancellationToken.None);
+            session.Diagnostics.Note($"SD search returned {list.Recordings.Count} recordings");
             await response.SendJsonAsync(JsonSerializer.Serialize(list));
         }
         catch (Exception ex)
         {
-            await ProblemAsync(response, 503, "Camera SD search unavailable: " + ex.Message);
+            session.Diagnostics.Note("SD search · " + ex.GetType().Name);
+            await ProblemAsync(response, 503, ex is EndOfStreamException && session.Config.Remote
+                ? "The relay closed the connection during sd search. Try the same recording date in local mode."
+                : "Camera SD search unavailable: " + ex.Message);
         }
     }
 
@@ -216,7 +222,10 @@ public sealed class CameraSite : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            await ProblemAsync(response, 503, "Camera alarm settings unavailable: " + ex.Message);
+            session.Diagnostics.Note("Alarm read · " + ex.GetType().Name);
+            await ProblemAsync(response, 503, ex is EndOfStreamException && session.Config.Remote
+                ? "The relay closed the connection during alarm read. Use local mode to change alarm settings."
+                : "Camera alarm settings unavailable: " + ex.Message);
         }
     }
 
@@ -306,7 +315,10 @@ public sealed class CameraSite : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            await ProblemAsync(response, 503, "Clip unavailable: " + ex.Message);
+            session.Diagnostics.Note("Playback · " + ex.GetType().Name);
+            await ProblemAsync(response, 503, ex is EndOfStreamException && session.Config.Remote
+                ? "The relay closed the connection during playback. Try the same recording date in local mode."
+                : "Clip unavailable: " + ex.Message);
         }
         finally
         {

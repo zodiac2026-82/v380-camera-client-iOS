@@ -43,6 +43,7 @@ public sealed class CameraSession : IAsyncDisposable
     private long frames;
     private int restarts;
     private int sawVideo, sawJpeg;
+    private long streamStarted;
     internal ConnectionTrace Diagnostics { get; } = new();
     private int decoderFailures;
     private volatile bool decoderBlocked;
@@ -59,6 +60,7 @@ public sealed class CameraSession : IAsyncDisposable
     public string State => state;
     public string? LastError => lastError;
     public long Frames => Interlocked.Read(ref frames);
+    public bool UsingHd => activeQuality == 1;
     public int Restarts => Volatile.Read(ref restarts);
 
     public double? FrameAgeSeconds
@@ -200,6 +202,7 @@ public sealed class CameraSession : IAsyncDisposable
                 if (!connection.StartStream()) throw new IOException("The camera refused to start the stream");
                 if (stop.IsCancellationRequested) break;
 
+                Interlocked.Exchange(ref streamStarted, Environment.TickCount64);
                 SetState("live");
                 lastError = null;
                 failures = 0;
@@ -212,7 +215,7 @@ public sealed class CameraSession : IAsyncDisposable
                 await Task.Run(() => connection.ReceiveFrames(attempt.Token), attempt.Token);
                 if (stop.IsCancellationRequested) break;
 
-                if (activeQuality == 1 && Interlocked.Read(ref frames) == 0)
+                if (activeQuality == 1 && Volatile.Read(ref sawVideo) == 0)
                 {
                     CameraLog.Warn("V380", $"{config.Name}: HD stream closed with 0 frames; falling back to SD mode");
                     Diagnostics.Fail("No HD frames received, switching to SD");
@@ -238,6 +241,11 @@ public sealed class CameraSession : IAsyncDisposable
                 try { connection?.Dispose(); } catch (Exception) { }
                 if (ReferenceEquals(client, connection)) client = null;
                 attemptCts = null;
+                // A reconnect can change resolution, codec and parameter sets.
+                VideoDecoder? previous;
+                lock (gate) { previous = decoder; decoder = null; }
+                previous?.Dispose();
+                latestJpeg = null;
             }
 
             if (stop.IsCancellationRequested) break;
@@ -264,12 +272,14 @@ public sealed class CameraSession : IAsyncDisposable
             long last = Interlocked.Read(ref lastFrameTicks);
             if (last == 0) continue;
 
-            // If the camera is in HD mode but produces 0 frames within 6 seconds, fall back to SD
-            if (activeQuality == 1 && Interlocked.Read(ref frames) == 0 && (Environment.TickCount64 - last) > 6000)
+            long elapsed = Environment.TickCount64 - Interlocked.Read(ref streamStarted);
+            bool receiving = Volatile.Read(ref sawVideo) != 0;
+            // Compressed frames alone do not mean the user has a picture.
+            if (activeQuality == 1 && Volatile.Read(ref sawJpeg) == 0 && elapsed > (receiving ? 15000 : 6000))
             {
-                CameraLog.Warn("V380", $"{config.Name}: HD stream delivered 0 frames in 6s; falling back to SD mode");
+                CameraLog.Warn("V380", $"{config.Name}: HD stream produced no picture; falling back to SD mode");
                 activeQuality = 0;
-                Diagnostics.Fail("No HD frames in 6 s, switching to SD");
+                Diagnostics.Fail(receiving ? "No decoded HD image in 15 s, switching to SD" : "No HD frames in 6 s, switching to SD");
                 SetState("reconnecting", "HD stream unsupported; falling back to SD");
                 try { attemptCts?.Cancel(); } catch (Exception) { }
                 try { client?.Dispose(); } catch (Exception) { }
@@ -303,7 +313,7 @@ public sealed class CameraSession : IAsyncDisposable
             {
                 int width = Math.Max(2, client?.Width ?? 1280);
                 int height = Math.Max(2, client?.Height ?? 720);
-                Diagnostics.Step($"Starting decoder · {width}×{height}");
+                Diagnostics.Step($"Starting {codec} decoder");
                 active = new VideoDecoder(
                     width,
                     height,
@@ -317,7 +327,11 @@ public sealed class CameraSession : IAsyncDisposable
                             CameraLog.Info("V380", $"{config.Name}: first JPEG, {jpeg.Length} bytes");
                         latestJpeg = jpeg;
                         Interlocked.Exchange(ref latestJpegTicks, Environment.TickCount64);
-                    });
+                    })
+#if IOS
+                    { Trace = Diagnostics }
+#endif
+                    ;
                 lock (gate) decoder = active;
                 decoderFailures = 0;
                 CameraLog.Info("V380",
@@ -395,7 +409,7 @@ public sealed class CameraSession : IAsyncDisposable
         var connection = Connected();
         return ClipExporter.ExportAsync(
             connection.Endpoint, config.Port, (uint)config.DeviceId, connection.Ticket,
-            segmentId, startRaw, durationSeconds, outputPath, ct);
+            segmentId, startRaw, durationSeconds, outputPath, ct, config.Remote ? connection.DecodeRecording : null);
     }
 
     public bool Ptz(string direction)

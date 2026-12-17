@@ -63,6 +63,11 @@ internal sealed class ConnectionTrace
         }
     }
 
+    public void Note(string message)
+    {
+        lock (gate) Record(message);
+    }
+
     private void Record(string message)
     {
         if (events.Count >= 48) events.Dequeue();

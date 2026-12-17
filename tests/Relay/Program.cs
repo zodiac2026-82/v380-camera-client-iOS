@@ -57,8 +57,13 @@ async Task Serve(bool cloud)
     await live.GetStream().ReadExactlyAsync(packet, ct);
     Check(Get(packet, 0) == 303, "stream start");
     using var sd = await listener.AcceptTcpClientAsync(ct);
-    await sd.GetStream().ReadExactlyAsync(packet.AsMemory(0, 128), ct);
-    Check(Get(packet, 0) == 361 && Get(packet, 8) == 42, "SD search ticket");
+    await sd.GetStream().ReadExactlyAsync(packet.AsMemory(0, cloud ? 256 : 128), ct);
+    if (cloud)
+    {
+        Check(Get(packet, 4) == 1012 && Get(packet, 58) == port && Get(packet, 62) == 12345678, "relay route");
+        Check(Get(packet, 72) == (1u << 16) + 2025 && packet[98] == 23, "relay date");
+    }
+    Check(Get(packet, 0) == 361 && Get(packet, cloud ? 66 : 8) == 42, "SD search ticket");
     var header = new byte[32];
     Put(header, 0, 461);
     Put(header, 4, 1);
@@ -66,8 +71,42 @@ async Task Serve(bool cloud)
     await sd.GetStream().ReadExactlyAsync(header, ct);
     var page = new byte[512];
     Put(page, 0, 462);
-    Put(page, 4, 12);
+    Put(page, 4, 12 | (1u << 16));
+    Put(page, 8, 1234);
+    page[12] = 3;
+    Put(page, 13, 1735689600);
+    Put(page, 17, 1735689660);
     await sd.GetStream().WriteAsync(page, ct);
+    using var play = await listener.AcceptTcpClientAsync(ct);
+    var stream = play.GetStream();
+    await stream.ReadExactlyAsync(packet.AsMemory(0, cloud ? 256 : 64), ct);
+    Check(Get(packet, 0) == 363 && Get(packet, cloud ? 70 : 12) == 1234, "segment");
+    if (cloud) Check(Get(packet, 66) == 42 && packet[81] == 1, "relay playback route");
+    var response = new byte[64];
+    Put(response, 0, 2000);
+    await stream.WriteAsync(response, ct);
+    Put(response, 0, 463);
+    Put(response, 4, 1000);
+    await stream.WriteAsync(response, ct);
+    await stream.ReadExactlyAsync(header, ct);
+    Check(Get(header, 0) == 364 && header[4] == (cloud ? 1 : 2), "playback mode");
+    var media = new byte[36];
+    media[0] = 0x7f;
+    media[4] = 28;
+    media[12] = cloud ? (byte)52 : (byte)50;
+    media[26] = 6;
+    media[33] = 1;
+    media[34] = 0x26;
+    media[35] = 1;
+    await stream.WriteAsync(media.AsMemory(0, 11), ct);
+    await stream.WriteAsync(media.AsMemory(11), ct);
+    if (cloud)
+    {
+        await stream.WriteAsync(new byte[] {0x6f, 7, 0, 0, 0, 0, 0, 0}, ct);
+        await stream.ReadExactlyAsync(header, ct);
+        Check(header[4] == 2 && header[5] == 7 && Get(header, 8) == 1 && header[23] == 200, "relay ack");
+        await stream.WriteAsync(new byte[] {0xef, 0, 0, 0, 0, 0, 0, 0}, ct);
+    }
 }
 
 foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
@@ -75,7 +114,18 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     var server = Serve(source == SourceStream.Cloud);
     using var camera = new V380Client("127.0.0.1", port, 12345678, "test", "test", source, OutputMode.Video, 0);
     Check(camera.GetAuthTicket() == 1 && camera.StreamLogin() && camera.StartStream(), "login");
-    Check((await camera.ListRecordingsAsync(new DateOnly(2025, 1, 1), ct)).Complete, "SD search");
+    var list = await camera.ListRecordingsAsync(new DateOnly(2025, 1, 1), ct);
+    Check(list.Complete && list.Recordings.Count == 1, "SD search");
+    var clip = list.Recordings.Single();
+    await using var session = await SdPlaybackSession.OpenAsync(camera.Endpoint, port, 12345678, camera.Ticket,
+        clip.Id, clip.StartRaw, ct, source == SourceStream.Cloud ? camera.DecodeRecording : null);
+    int count = 0;
+    await foreach (var frame in session.ReadFramesAsync(ct))
+    {
+        Check(frame.IsKey && frame.Data.Length == 6, "playback keyframe");
+        count++;
+    }
+    Check(count == 1, "playback frame count");
     await server;
     Console.WriteLine($"{source} passed");
 }

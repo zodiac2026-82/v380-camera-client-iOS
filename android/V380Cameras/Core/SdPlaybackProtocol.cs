@@ -18,7 +18,8 @@ public sealed record SdPlaybackFrame(ushort Type, ushort Width, ushort Height, u
     public const ushort VideoDeltaFrame = 51;
     public const ushort AudioAdpcm = 22;
 
-    public bool IsVideo => Type is VideoKeyFrame or VideoDeltaFrame;
+    public bool IsKey => Type is 0 or 40 or 50 or 52;
+    public bool IsVideo => IsKey || Type is 1 or 41 or 51 or 53;
     public bool IsAudio => Type == AudioAdpcm;
 }
 
@@ -35,6 +36,8 @@ public sealed record SdPlaybackFrame(ushort Type, ushort Width, ushort Height, u
 public sealed class SdPlaybackSession : IAsyncDisposable
 {
     private readonly TcpClient client;
+    private readonly uint relaySegment;
+    private readonly Action<byte[]> decode;
     private readonly NetworkStream stream;
 
     public ushort Width { get; }
@@ -47,8 +50,10 @@ public sealed class SdPlaybackSession : IAsyncDisposable
     /// </summary>
     public int MediaPackets { get; private set; }
 
-    internal SdPlaybackSession(TcpClient client, NetworkStream stream, ushort width, ushort height)
+    internal SdPlaybackSession(TcpClient client, NetworkStream stream, ushort width, ushort height, uint relaySegment, Action<byte[]> decode)
     {
+        this.relaySegment = relaySegment;
+        this.decode = decode;
         this.client = client;
         this.stream = stream;
         Width = width;
@@ -57,7 +62,7 @@ public sealed class SdPlaybackSession : IAsyncDisposable
 
     public static async Task<SdPlaybackSession> OpenAsync(
         string host, int port, uint deviceId, uint ticket,
-        uint segmentId, uint startRaw, CancellationToken cancellationToken = default)
+        uint segmentId, uint startRaw, CancellationToken cancellationToken = default, Action<byte[]> relayDecoder = null)
     {
         if (ticket == 0) throw new InvalidOperationException("Camera is not authenticated");
 
@@ -71,18 +76,26 @@ public sealed class SdPlaybackSession : IAsyncDisposable
             await client.ConnectAsync(host, port, ct);
             var stream = client.GetStream();
 
-            var request = new byte[64];
-            Put32(request, 0, 363);
-            Put32(request, 4, deviceId);
-            Put32(request, 8, ticket);
-            Put32(request, 12, segmentId);      // listing Id, NOT StartRaw
-            ClockFields(request, 16, startRaw); // seek position inside the segment
-            request[23] = 0;                    // event type; firmware ignores it
+            bool relay = relayDecoder != null;
+            var request = relay ? RelayMedia.Request(363, deviceId, port, ticket) : new byte[64];
+            if (!relay)
+            {
+                Put32(request, 0, 363);
+                Put32(request, 4, deviceId);
+                Put32(request, 8, ticket);
+            }
+            Put32(request, relay ? 70 : 12, segmentId);
+            ClockFields(request, relay ? 74 : 16, startRaw);
+            if (relay) request[81] = 1;
 
             await stream.WriteAsync(request, ct);
 
             var reply = new byte[64];
-            await stream.ReadExactlyAsync(reply, ct);
+            for (int i = 0; i < 20; i++)
+            {
+                await stream.ReadExactlyAsync(reply, ct);
+                if (Get32(reply, 0) != 2000) break;
+            }
             uint command = Get32(reply, 0);
             int result = Get32Signed(reply, 4);
             if (command != 463)
@@ -90,22 +103,22 @@ public sealed class SdPlaybackSession : IAsyncDisposable
             if (result != 1000)
                 throw new InvalidDataException($"Playback rejected ({result})");
 
-            ushort width = Get16(reply, 14);
-            ushort height = Get16(reply, 16);
+            ushort width = Get16(reply, relay ? 16 : 14);
+            ushort height = Get16(reply, relay ? 14 : 16);
 
             var play = new byte[32];
             Put32(play, 0, 364);
             // This 2016 firmware only starts streaming when the play-mode byte
             // is 2. The Android SDK writes 1, which the camera answers by
             // closing the connection. Verified against the hardware.
-            play[4] = 2;
+            play[4] = relay ? (byte)1 : (byte)2;
             Put16(play, 6, 200);
             Put32(play, 12, segmentId);
             ClockFields(play, 16, startRaw);
 
             await stream.WriteAsync(play, ct);
             LogUtils.debug($"[PLAYBACK] stream opened segment={segmentId} at={SdCardProtocol.WallTime(startRaw)} {width}x{height}");
-            return new SdPlaybackSession(client, stream, width, height);
+            return new SdPlaybackSession(client, stream, width, height, relay ? segmentId : 0, relayDecoder);
         }
         catch
         {
@@ -124,12 +137,14 @@ public sealed class SdPlaybackSession : IAsyncDisposable
         [EnumeratorCancellation] CancellationToken cancellationToken = default,
         TimeSpan? idleTimeout = null)
     {
+        bool relay = relaySegment != 0;
+        bool finished = false;
         var packets = new ByteQueue();
         var frames = new ByteQueue();
         var read = new byte[64 * 1024];
         var idleLimit = idleTimeout ?? TimeSpan.FromSeconds(15);
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (!finished && !cancellationToken.IsCancellationRequested)
         {
             int n;
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -161,7 +176,7 @@ public sealed class SdPlaybackSession : IAsyncDisposable
                 var span = packets.Span;
                 if (span.Length < 8) break;
                 byte type = span[0];
-                uint length = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(4, 4));
+                uint length = relay ? BinaryPrimitives.ReadUInt16LittleEndian(span[4..]) : BinaryPrimitives.ReadUInt32LittleEndian(span[4..]);
                 if (length > 4 * 1024 * 1024)
                     throw new InvalidDataException($"Unexpected playback packet length {length}");
                 if (span.Length < 8L + length) break;
@@ -170,6 +185,23 @@ public sealed class SdPlaybackSession : IAsyncDisposable
                 {
                     MediaPackets++;
                     frames.Append(span.Slice(8, (int)length));
+                }
+                else if (relay && type == 0x6f)
+                {
+                    var ack = new byte[32];
+                    Put32(ack, 0, 364);
+                    ack[4] = 2;
+                    ack[5] = span[1];
+                    Put16(ack, 6, 200);
+                    Put32(ack, 8, (uint)MediaPackets);
+                    Put32(ack, 12, relaySegment);
+                    Put16(ack, 23, (ushort)(MediaPackets + 199));
+                    await stream.WriteAsync(ack, cancellationToken);
+                }
+                else if (relay && type == 0xef)
+                {
+                    finished = true;
+                    break;
                 }
                 else if (type != 0x6f)
                     LogUtils.debug($"[PLAYBACK] packet type 0x{type:x2} length {length}");
@@ -192,7 +224,9 @@ public sealed class SdPlaybackSession : IAsyncDisposable
                 ushort width = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(6, 2));
                 ushort height = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(8, 2));
                 frames.Consume(22 + (int)length);
-                yield return new SdPlaybackFrame(type, width, height, timestamp, data);
+                var frame = new SdPlaybackFrame(type, width, height, timestamp, data);
+                if (frame.IsVideo) decode?.Invoke(data);
+                yield return frame;
             }
         }
     }

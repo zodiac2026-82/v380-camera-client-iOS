@@ -84,6 +84,7 @@
   let liveTimer = 0;
   let liveFailures = 0;
   let connectionHint = '';
+  let pendingStatus = 'connecting';
   let report = '';
 
   async function refreshFrame() {
@@ -97,6 +98,8 @@
       await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
       const previous = frame.src;
       frame.src = url;
+      frame.style.visibility = 'visible';
+      $('liveBadge').hidden = false;
       if (previous.startsWith('blob:')) URL.revokeObjectURL(previous);
       overlay.classList.add('hidden');
       clock.textContent = new Date().toLocaleTimeString();
@@ -106,7 +109,9 @@
       liveFailures++;
       overlay.classList.remove('hidden');
       overlay.textContent = connectionHint || (liveFailures > 2 ? 'Camera reconnecting — retrying automatically' : 'Connecting to camera…');
-      setStatus('reconnecting', 'warn');
+      $('liveBadge').hidden = true;
+      frame.style.visibility = 'hidden';
+      setStatus(pendingStatus, 'warn');
     }
     liveTimer = setTimeout(refreshFrame, 260);
   }
@@ -314,7 +319,7 @@
       const request = clipRequest = new AbortController();
       try {
         const response = await fetch(clipUrl(clip, false), { signal: request.signal });
-        if (!response.ok) throw new Error(await response.text());
+        if (!response.ok) throw new Error((await response.json()).detail || 'Playback request failed');
         const blob = await response.blob();
         if (request.signal.aborted) return;
         clipObjectUrl = URL.createObjectURL(blob);
@@ -489,6 +494,8 @@
     const d = data.diagnostics;
     if (!d) return;
     $('diagnostics').hidden = false;
+    if (data.activeQuality) $('infoQuality').textContent = data.activeQuality === 'hd'
+      ? 'Higher resolution' : cfg.quality === 'hd' ? 'Standard (HD fallback)' : 'Standard';
     const stage = d.retrySeconds ? 'Retrying in ' + d.retrySeconds + ' s' : d.stage;
     const stats = 'Attempt ' + d.attempt + ' · ' + d.elapsedSeconds + ' s · ' + data.frames + ' frames this session';
     $('diagStage').textContent = stage;
@@ -498,6 +505,9 @@
     $('diagEvents').textContent = [...d.events].reverse().join('\n');
     connectionHint = (d.retrySeconds && d.lastFailure ? d.lastFailure + ' · ' : '') + stage + ' · See Info';
     // Deliberately omit the camera config, raw lastError and network addresses.
+    pendingStatus = data.state === 'live'
+      ? (data.videoFresh ? 'loading picture' : 'decoding')
+      : data.state || 'connecting';
     report = ['V380 · ' + (cfg.remote ? 'Relay' : 'LAN'), stats, stage,
       $('diagFailure').textContent, 'Events (local time)', ...d.events].filter(Boolean).join('\n');
   }
@@ -525,9 +535,10 @@
       if (!res.ok) throw new Error();
       const data = await res.json();
       showDiagnostics(data);
-      if (data.videoFresh && !liveFailures) setStatus('live', 'ok');
-      else if (!liveFailures) setStatus(data.state || 'starting', 'warn');
+      if (liveFailures && data.diagnostics) setStatus(pendingStatus, 'warn');
+      else if (!liveFailures && data.videoFresh) setStatus('live', 'ok');
     } catch {
+      pendingStatus = 'reconnecting';
       connectionHint = 'Cannot reach the app’s local camera service';
       $('diagStage').textContent = connectionHint;
       setStatus('reconnecting', 'warn');
