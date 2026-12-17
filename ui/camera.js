@@ -636,8 +636,9 @@
     const hasLevel = Number.isInteger(level) && level >= 0 && level <= 100;
     const percent = hasLevel ? level + '%' : '';
     const status = power?.Status || '';
-    $('cameraBattery').textContent = percent || 'Waiting for a battery report';
-    $('cameraPower').textContent = status || 'Charging status unknown';
+    $('cameraBattery').textContent = percent || (cfg.remote ? 'No relay battery reading yet' : 'Waiting for a battery report');
+    $('cameraBattery').title = power?.UpdatedAt ? 'Last reported ' + new Date(power.UpdatedAt).toLocaleTimeString() : '';
+    $('cameraPower').textContent = status || (cfg.remote ? 'Check on local Wi-Fi' : 'Charging status unknown');
     $('cameraPower').title = power?.StatusUpdatedAt ? 'Last read ' + new Date(power.StatusUpdatedAt).toLocaleTimeString() : '';
     const badge = $('batteryBadge');
     const charging = status === 'Charging';
@@ -734,9 +735,9 @@
     }
 
     if (cfg.remote) {
-      powerButton.disabled = true;
+      powerButton.hidden = true;
       $('clockStatus').textContent = 'Read the clock and stored offset via the V380 relay.';
-      $('powerMessage').textContent = 'Open the local Wi-Fi entry to query charging status.';
+      $('powerMessage').textContent = 'The relay can report battery percentage during login or live view. To check charging, use the local Wi-Fi camera entry.';
     }
     read.onclick = () => loadClock(false);
     save.onclick = () => loadClock(true);

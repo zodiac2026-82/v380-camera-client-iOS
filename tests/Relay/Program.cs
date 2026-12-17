@@ -40,7 +40,11 @@ async Task Serve(bool cloud)
     var accepted = new byte[256];
     Put(accepted, 0, 1168);
     Put(accepted, 4, 1001);
-    if (cloud) accepted[12] = 31;
+    if (cloud)
+    {
+        accepted[12] = 31;
+        accepted[127] = 86;
+    }
     Put(accepted, 13, 42);
     Put(accepted, 17, 123);
     await auth.GetStream().WriteAsync(accepted.AsMemory(0, 24), ct);
@@ -57,6 +61,16 @@ async Task Serve(bool cloud)
     await live.GetStream().WriteAsync(ack, ct);
     await live.GetStream().ReadExactlyAsync(packet, ct);
     Check(Get(packet, 0) == 303, "stream start");
+    // A padded V20 battery report still places the percentage at the end of its 16-byte media header.
+    var battery = new byte[12 + 36];
+    battery[0] = 0x7f;
+    battery[1] = 92;
+    battery[3] = 1;
+    battery[7] = 36;
+    battery[12 + 4] = 92;
+    battery[12 + 16] = 73;
+    battery[12 + 17] = 1;
+    await live.GetStream().WriteAsync(battery, ct);
     using var sd = await listener.AcceptTcpClientAsync(ct);
     await sd.GetStream().ReadExactlyAsync(packet.AsMemory(0, cloud ? 256 : 128), ct);
     if (cloud)
@@ -141,6 +155,7 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     var server = Serve(source == SourceStream.Cloud);
     using var camera = new V380Client("127.0.0.1", port, 12345678, "test", "test", source, OutputMode.Video, 0);
     Check(camera.GetAuthTicket() == 1 && camera.StreamLogin() && camera.StartStream(), "login");
+    Check(camera.Power.Percentage == (source == SourceStream.Cloud ? 86 : null), "battery from relay login only");
     Check(camera.DecodeRecording([0x77, 0, 0, 1, 0x26, 1]).Length == 5, "three-byte NAL with prefix");
     Check(camera.DecodeRecording([4, 5, 6, 7]).Length == 0, "no video start code");
     var list = await camera.ListRecordingsAsync(new DateOnly(2025, 1, 1), ct);
@@ -169,6 +184,20 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     Check(camera.DecodeRecordingAudio(new(21,0,0,0,[1,2]), decoder).SequenceEqual(new byte[] {1,2}), "PCM16");
     Check(camera.DecodeRecordingAudio(new(24,0,0,0,[1,2]), decoder).Length == 0, "unsupported audio");
     await server;
+    using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    var receiver = Task.Run(() => camera.ReceiveFrames(receiveTimeout.Token));
+    try
+    {
+        while (camera.Power.Percentage != 73)
+            await Task.Delay(20, receiveTimeout.Token);
+        Check(camera.Power.Status == null, "battery frame does not report charging");
+    }
+    finally
+    {
+        receiveTimeout.Cancel();
+        camera.Dispose();
+        await receiver;
+    }
     Console.WriteLine($"{source} passed");
 }
 

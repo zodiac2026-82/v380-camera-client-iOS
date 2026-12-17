@@ -73,29 +73,67 @@ namespace V380Decoder.src
 
         internal CameraPower Power => power;
         private volatile CameraPower power = new(null, null, null);
+        private readonly object powerLock = new();
+        private bool loggedBatteryFrame, loggedInvalidBatteryFrame;
+        private const byte BatteryFrameType = 92;
 
         internal void UpdatePower(CameraPower reading)
         {
-            var previous = power;
-            power = reading with
+            lock (powerLock)
             {
-                Percentage = reading.Percentage ?? previous.Percentage,
-                UpdatedAt = reading.Percentage.HasValue ? reading.UpdatedAt : previous.UpdatedAt,
-                Status = reading.Status ?? previous.Status,
-                StatusUpdatedAt = reading.StatusUpdatedAt ?? previous.StatusUpdatedAt
-            };
+                var previous = power;
+                power = reading with
+                {
+                    Percentage = reading.Percentage ?? previous.Percentage,
+                    UpdatedAt = reading.Percentage.HasValue ? reading.UpdatedAt : previous.UpdatedAt,
+                    Status = reading.Status ?? previous.Status,
+                    StatusUpdatedAt = reading.StatusUpdatedAt ?? previous.StatusUpdatedAt
+                };
+            }
         }
 
-        private void ReadBatteryFrame(byte rawType, ReadOnlySpan<byte> frame)
+        private void ReadRelayLoginBattery(ReadOnlySpan<byte> response)
         {
-            // Type 92 carries the remaining percentage and a preview-limit byte.
-            // The second byte is unrelated to charging.
-            bool tagged = frame.Length >= 6 && BinaryPrimitives.ReadUInt16LittleEndian(frame[4..]) == 92;
-            int offset = tagged && frame.Length >= 34 ? 32
-                : tagged && frame.Length == 18 ? 16
-                : rawType == 92 && frame.Length == 2 ? 0 : -1;
-            if (offset >= 0 && frame[offset] <= 100)
+            // Successful V20 relay login: electricity in the fixed settings block.
+            // This block may be zero-filled. A live battery frame can confirm 0%.
+            const int electricityOffset = 127;
+            if (response.Length > electricityOffset && response[electricityOffset] is > 0 and <= 100)
+            {
+                UpdatePower(new CameraPower(response[electricityOffset], null, DateTimeOffset.UtcNow));
+                Trace.Note($"Battery · relay login · {response[electricityOffset]}%");
+            }
+            else
+            {
+                Trace.Note("Battery · no level in relay login");
+            }
+        }
+
+        private bool HandleBatteryFrame(byte rawType, ReadOnlySpan<byte> frame)
+        {
+            // The TCP media header is 16 bytes on V20+, or 12 on older cameras.
+            // The battery payload contains the percentage followed by a preview limit.
+            bool v20Battery = frame.Length >= 6 && BinaryPrimitives.ReadUInt16LittleEndian(frame[4..]) == BatteryFrameType;
+            if (!v20Battery && rawType != BatteryFrameType) return false;
+
+            int offset = -1;
+            if (frame.Length == 2) offset = 0;
+            else if (v20Battery) offset = 16;
+            else if (frame.Length >= 12 && BinaryPrimitives.ReadUInt32LittleEndian(frame[8..]) == BatteryFrameType) offset = 12;
+            if (offset >= 0 && frame.Length >= offset + 2 && frame[offset] <= 100)
+            {
                 UpdatePower(new CameraPower(frame[offset], null, DateTimeOffset.UtcNow));
+                if (!loggedBatteryFrame)
+                {
+                    loggedBatteryFrame = true;
+                    Trace.Note($"Battery · live report · {frame[offset]}%");
+                }
+            }
+            else if (!loggedInvalidBatteryFrame)
+            {
+                loggedInvalidBatteryFrame = true;
+                Trace.Note($"Battery · unrecognized live report · type {rawType} · {frame.Length} bytes");
+            }
+            return true;
         }
 
         internal ConnectionTrace Trace { get; set; } = new();
@@ -216,6 +254,7 @@ namespace V380Decoder.src
 
                 Console.Error.WriteLine($"[AUTH] success deviceVersion={deviceVersion}");
                 Trace.Step("Login accepted");
+                if (source == SourceStream.Cloud && deviceVersion >= 20) ReadRelayLoginBattery(resp);
                 authStream.Close(); authClient.Close();
                 return 1;
             }
@@ -439,11 +478,7 @@ namespace V380Decoder.src
                     frameFrags.Clear();
                     assemblingFrame = false;
 
-                    if (frameStartType == 92 || (full.Length >= 6 && ReadUInt16LE(full, 4) == 92))
-                    {
-                        ReadBatteryFrame(frameStartType, full);
-                        continue;
-                    }
+                    if (HandleBatteryFrame(frameStartType, full)) continue;
                     if (full.Length < 16) continue;
 
                     if (!HandleAsMediaFrame(frameStartType, full, needDecrypt, frameTotal, curFrame))
