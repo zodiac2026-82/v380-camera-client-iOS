@@ -19,9 +19,17 @@ jobs:
       - name: Select .NET and Xcode
         run: |
           dotnet new globaljson --sdk-version 10.0.100 --roll-forward disable
-          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | head -1)
-          test -n "$xcode"
-          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          for app in /Applications/Xcode_26*.app; do
+            developer=$(cd "$app/Contents/Developer" && pwd -P) || continue
+            sudo xcode-select --switch "$developer"
+            if xcrun --sdk macosx --find clang && xcrun --sdk iphoneos --show-sdk-path &&
+               xcrun --sdk "$developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" --find clang; then
+              xcode-select --print-path
+              exit 0
+            fi
+          done
+          echo "::error::No compatible Xcode 26 installation found"
+          exit 1
       - name: Install iOS workload
         run: |
           xcodebuild -version
