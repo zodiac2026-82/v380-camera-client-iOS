@@ -13,6 +13,13 @@ using MQTTnet.Formatter;
 
 namespace V380Cameras;
 
+internal enum CloudDiagnosticsMode
+{
+    History,
+    LiveWithSeparateId,
+    LiveWithIssuedId
+}
+
 // Protocol references: HA-V380 account.py and esp32-cctv-bridge cctv-vps.
 // Report only selected fields. Vendor responses can contain reusable secrets.
 internal static class CloudDiagnostics
@@ -23,7 +30,7 @@ internal static class CloudDiagnostics
         UseCookies = false
     }) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 1024 * 1024 };
 
-    internal static async Task CheckAsync(string username, string password, int deviceId, bool watch,
+    internal static async Task CheckAsync(string username, string password, int deviceId, CloudDiagnosticsMode mode,
         Action<string> log, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -76,7 +83,8 @@ internal static class CloudDiagnostics
         else if (alarms.ValueKind == JsonValueKind.Object)
             log("Alarm history did not return a record array. Live delivery is a separate check.");
 
-        if (watch) await WatchAsync(uid, token, deviceId, log, ct);
+        if (mode != CloudDiagnosticsMode.History)
+            await WatchAsync(uid, token, deviceId, mode == CloudDiagnosticsMode.LiveWithIssuedId, log, ct);
     }
 
     private static void DescribeInventory(JsonElement inventory, int deviceId, Action<string> log)
@@ -105,7 +113,7 @@ internal static class CloudDiagnostics
         }
     }
 
-    private static async Task WatchAsync(long uid, string token, int deviceId, Action<string> log, CancellationToken ct)
+    private static async Task WatchAsync(long uid, string token, int deviceId, bool useIssuedId, Action<string> log, CancellationToken ct)
     {
         var clientInfo = new { AV = "2.2.90", SV = "13", BR = "samsung", LN = "en", sys = 1, brand = 0, appid = 2 };
         var body = JsonSerializer.Serialize(new { UID = uid, atoken = token, pver = 3, client = clientInfo });
@@ -142,14 +150,15 @@ internal static class CloudDiagnostics
 
         var factory = new MqttFactory();
         using var mqtt = factory.CreateMqttClient();
-        // Use a separate client ID to avoid taking over the official app's session.
+        // Only use the exact ID in the test the user selected explicitly.
+        log(useIssuedId ? "MQTT client ID · server-issued" : "MQTT client ID · separate diagnostic suffix");
         var options = new MqttClientOptionsBuilder()
             .WithProtocolVersion(MqttProtocolVersion.V500)
             .WithTcpServer(broker.IdnHost, port)
             .WithoutThrowOnNonSuccessfulConnectResponse()
             .WithTlsOptions(tls => tls.UseTls())
             .WithCredentials(user, pass)
-            .WithClientId(clientId + "_diag_" + Guid.NewGuid().ToString("N")[..8])
+            .WithClientId(useIssuedId ? clientId : clientId + "_diag_" + Guid.NewGuid().ToString("N")[..8])
             .Build();
         string topic = FormattableString.Invariant($"UID/{uid}/message");
         int received = 0;
@@ -190,7 +199,13 @@ internal static class CloudDiagnostics
             setup.CancelAfter(TimeSpan.FromSeconds(15));
             var connect = await mqtt.ConnectAsync(options, setup.Token);
             log($"MQTT CONNACK · {connect.ResultCode} ({(int)connect.ResultCode}) · {timer.ElapsedMilliseconds} ms");
-            if (connect.ResultCode != MqttClientConnectResultCode.Success) return;
+            if (connect.ResultCode != MqttClientConnectResultCode.Success)
+            {
+                if (!useIssuedId && connect.ResultCode is MqttClientConnectResultCode.NotAuthorized
+                    or MqttClientConnectResultCode.ClientIdentifierNotValid)
+                    log("For comparison, close V380 Pro and choose Live test with issued ID.");
+                return;
+            }
             stage = "MQTT subscribe";
             timer.Restart();
             var subscription = factory.CreateSubscribeOptionsBuilder().WithTopicFilter(topic,

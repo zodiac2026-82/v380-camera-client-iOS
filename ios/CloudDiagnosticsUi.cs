@@ -17,7 +17,7 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
             || origin.Port != new Uri(manager.Url).Port || controller.PresentedViewController != null) return;
 
         var form = UIAlertController.Create("V380 cloud diagnostics",
-            "Use your V380 Pro account email or username and password. A live test listens for alarms for 60 seconds. Your login details are used for this run only.",
+            "Sign in with your V380 Pro account. Live tests listen for 60 seconds. Close V380 Pro before trying the issued ID because it may briefly disconnect the official app’s live message session.",
             UIAlertControllerStyle.Alert);
         form.AddTextField(field =>
         {
@@ -38,12 +38,14 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
             field.KeyboardType = UIKeyboardType.NumberPad;
             if (ids.Length == 1) field.Text = ids[0].ToString(CultureInfo.InvariantCulture);
         });
-        form.AddAction(UIAlertAction.Create("Account and live alarms", UIAlertActionStyle.Default, _ => Start(true)));
-        form.AddAction(UIAlertAction.Create("Account and history only", UIAlertActionStyle.Default, _ => Start(false)));
+        form.AddAction(UIAlertAction.Create("Account and live alarms", UIAlertActionStyle.Default, _ => Start(CloudDiagnosticsMode.LiveWithSeparateId)));
+        form.AddAction(UIAlertAction.Create("Live test with issued ID", UIAlertActionStyle.Default,
+            _ => Start(CloudDiagnosticsMode.LiveWithIssuedId)));
+        form.AddAction(UIAlertAction.Create("Account and history only", UIAlertActionStyle.Default, _ => Start(CloudDiagnosticsMode.History)));
         form.AddAction(UIAlertAction.Create("Cancel", UIAlertActionStyle.Cancel, _ => form.TextFields![1].Text = ""));
         controller.PresentViewController(form, true, null);
 
-        async void Start(bool live)
+        async void Start(CloudDiagnosticsMode mode)
         {
             var fields = form.TextFields!;
             string user = (fields[0].Text ?? "").Trim();
@@ -63,11 +65,11 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
                 controller.PresentViewController(alert, true, null);
                 return;
             }
-            ShowReport(user, password, id, live);
+            ShowReport(user, password, id, mode);
         }
     }
 
-    private void ShowReport(string user, string password, int deviceId, bool live)
+    private void ShowReport(string user, string password, int deviceId, CloudDiagnosticsMode mode)
     {
         var report = new UIViewController { Title = "V380 cloud diagnostics" };
         var view = report.View!;
@@ -113,7 +115,8 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
         });
 
         var cameras = manager.Describe().Where(camera => camera.DeviceId == deviceId).ToArray();
-        Log(live ? "Cloud account, camera and live event test" : "Cloud account, camera and history test");
+        Log(mode == CloudDiagnosticsMode.History ? "Cloud account, camera and history test"
+            : "Cloud account, camera and live event test");
         Log(cameras.Length == 0 ? "Selected camera is not configured in this app."
             : $"Selected camera: {cameras.Length} configured connection(s).");
         foreach (var camera in cameras)
@@ -142,7 +145,7 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
                     Log($"Camera SD index unavailable · {ex.GetType().Name}");
                 }
                 stop.Token.ThrowIfCancellationRequested();
-                await CloudDiagnostics.CheckAsync(user, password, deviceId, live, Log, stop.Token);
+                await CloudDiagnostics.CheckAsync(user, password, deviceId, mode, Log, stop.Token);
             }
             catch (OperationCanceledException) { Log("Diagnostics stopped or timed out."); }
             catch (Exception ex) { Log($"Diagnostics stopped · {ex.GetType().Name}"); }
