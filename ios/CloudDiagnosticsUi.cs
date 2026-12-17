@@ -88,7 +88,7 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
         ]);
         var sheet = new UINavigationController(report) { ModalInPresentation = true };
         var output = new StringBuilder();
-        var stop = new CancellationTokenSource(TimeSpan.FromSeconds(155));
+        var stop = new CancellationTokenSource(TimeSpan.FromSeconds(170));
         bool closed = false;
         var stopButton = new UIBarButtonItem("Stop", UIBarButtonItemStyle.Plain, (_, _) => stop.Cancel());
         var copy = new UIBarButtonItem("Copy", UIBarButtonItemStyle.Plain, (_, _) =>

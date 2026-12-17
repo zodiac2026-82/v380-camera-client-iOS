@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http.Json;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -128,14 +131,22 @@ internal static class CloudDiagnostics
             return;
         }
 
-        log($"MQTT broker: TLS on port {(broker.Port > 0 ? broker.Port : 4883)}. Credential expiry field "
+        int port = broker.Port > 0 ? broker.Port : 4883;
+        log($"MQTT broker: {broker.HostNameType} · TLS on port {port}. Credential expiry field "
             + (Get(data, "expired").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? "absent." : "present."));
+        if (!await CheckBrokerTransportAsync(broker.IdnHost, port, log, ct))
+        {
+            log("MQTT login skipped because the broker transport check failed.");
+            return;
+        }
+
         var factory = new MqttFactory();
         using var mqtt = factory.CreateMqttClient();
         // Use a separate client ID to avoid taking over the official app's session.
         var options = new MqttClientOptionsBuilder()
             .WithProtocolVersion(MqttProtocolVersion.V500)
-            .WithTcpServer(broker.IdnHost, broker.Port > 0 ? broker.Port : 4883)
+            .WithTcpServer(broker.IdnHost, port)
+            .WithoutThrowOnNonSuccessfulConnectResponse()
             .WithTlsOptions(tls => tls.UseTls())
             .WithCredentials(user, pass)
             .WithClientId(clientId + "_diag_" + Guid.NewGuid().ToString("N")[..8])
@@ -170,17 +181,23 @@ internal static class CloudDiagnostics
             else if (ordinal <= 25) log($"MQTT message {ordinal} · {packet.PayloadSegment.Count} bytes");
             return Task.CompletedTask;
         };
+        string stage = "MQTT login";
+        var timer = Stopwatch.StartNew();
         try
         {
+            log(stage + "…");
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
             setup.CancelAfter(TimeSpan.FromSeconds(15));
             var connect = await mqtt.ConnectAsync(options, setup.Token);
-            log($"MQTT connect: {connect.ResultCode}");
+            log($"MQTT CONNACK · {connect.ResultCode} ({(int)connect.ResultCode}) · {timer.ElapsedMilliseconds} ms");
             if (connect.ResultCode != MqttClientConnectResultCode.Success) return;
+            stage = "MQTT subscribe";
+            timer.Restart();
             var subscription = factory.CreateSubscribeOptionsBuilder().WithTopicFilter(topic,
                 MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce).Build();
             var reply = await mqtt.SubscribeAsync(subscription, setup.Token);
-            log("MQTT subscription: " + string.Join(", ", reply.Items.Select(item => item.ResultCode)));
+            log("MQTT SUBACK · " + string.Join(", ", reply.Items.Select(item => item.ResultCode))
+                + $" · {timer.ElapsedMilliseconds} ms");
             if (!reply.Items.Any(item => (int)item.ResultCode < 128)) return;
             log("Listening for 60 seconds. Trigger motion at the selected camera now.");
             for (var remaining = 60; remaining > 0 && mqtt.IsConnected; remaining -= 5)
@@ -191,7 +208,56 @@ internal static class CloudDiagnostics
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            log($"MQTT failed · {Failure(ex)}. The broker must present a trusted certificate.");
+            log($"{stage} failed · {Failure(ex)} · {timer.ElapsedMilliseconds} ms");
+        }
+    }
+
+    // Check the broker before handing it any account-derived MQTT credentials.
+    internal static async Task<bool> CheckBrokerTransportAsync(string host, int port, Action<string> log, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(12));
+        string stage = "Broker DNS";
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            var addresses = await System.Net.Dns.GetHostAddressesAsync(host, deadline.Token);
+            if (addresses.Length == 0)
+            {
+                log("Broker DNS returned no addresses.");
+                return false;
+            }
+            log($"Broker DNS · {addresses.Length} address(es) · {timer.ElapsedMilliseconds} ms");
+
+            stage = "Broker TCP";
+            timer.Restart();
+            using var socket = new TcpClient();
+            await socket.ConnectAsync(addresses, port, deadline.Token);
+            log($"Broker TCP connected · {timer.ElapsedMilliseconds} ms");
+
+            stage = "Broker TLS";
+            timer.Restart();
+            using var tls = new SslStream(socket.GetStream(), false, (_, certificate, chain, errors) =>
+            {
+                log($"Broker certificate · {errors}");
+                if (chain != null)
+                {
+                    var flags = chain.ChainStatus.Select(status => status.Status).Distinct().ToArray();
+                    if (flags.Length > 0) log("  Certificate chain · " + string.Join(", ", flags));
+                }
+                if (certificate is X509Certificate2 leaf)
+                    log($"  Leaf certificate · expires {leaf.NotAfter.ToUniversalTime():yyyy-MM-dd} UTC");
+                return errors == SslPolicyErrors.None;
+            });
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, deadline.Token);
+            log($"Broker TLS verified · {tls.SslProtocol} · {timer.ElapsedMilliseconds} ms");
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            log($"{stage} failed · {Failure(ex)} · {timer.ElapsedMilliseconds} ms");
+            return false;
         }
     }
 
@@ -229,7 +295,13 @@ internal static class CloudDiagnostics
     {
         var types = new List<string>();
         for (Exception? error = ex; error != null && types.Count < 4; error = error.InnerException)
-            types.Add(error is HttpRequestException http ? http.HttpRequestError.ToString() : error.GetType().Name);
+            types.Add(error switch
+            {
+                HttpRequestException http => http.HttpRequestError.ToString(),
+                SocketException socket => $"{nameof(SocketException)} ({socket.SocketErrorCode})",
+                OperationCanceledException => "Timed out",
+                _ => error.GetType().Name
+            });
         return string.Join(" → ", types);
     }
 
