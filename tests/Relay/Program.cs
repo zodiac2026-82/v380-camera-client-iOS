@@ -43,7 +43,7 @@ async Task Serve(bool cloud)
     if (cloud)
     {
         accepted[12] = 31;
-        accepted[127] = 86;
+        accepted[127] = 186;
     }
     Put(accepted, 13, 42);
     Put(accepted, 17, 123);
@@ -156,6 +156,7 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     using var camera = new V380Client("127.0.0.1", port, 12345678, "test", "test", source, OutputMode.Video, 0);
     Check(camera.GetAuthTicket() == 1 && camera.StreamLogin() && camera.StartStream(), "login");
     Check(camera.Power.Percentage == (source == SourceStream.Cloud ? 86 : null), "battery from relay login only");
+    Check(camera.Power.Status == (source == SourceStream.Cloud ? "Charging" : null), "charging from relay login only");
     Check(camera.DecodeRecording([0x77, 0, 0, 1, 0x26, 1]).Length == 5, "three-byte NAL with prefix");
     Check(camera.DecodeRecording([4, 5, 6, 7]).Length == 0, "no video start code");
     var list = await camera.ListRecordingsAsync(new DateOnly(2025, 1, 1), ct);
@@ -190,7 +191,7 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     {
         while (camera.Power.Percentage != 73)
             await Task.Delay(20, receiveTimeout.Token);
-        Check(camera.Power.Status == null, "battery frame does not report charging");
+        Check(camera.Power.Status == (source == SourceStream.Cloud ? "Charging" : null), "battery frame preserves charging status");
     }
     finally
     {

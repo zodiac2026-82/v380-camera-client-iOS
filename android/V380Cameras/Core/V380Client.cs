@@ -97,15 +97,29 @@ namespace V380Decoder.src
             // Successful V20 relay login: electricity in the fixed settings block.
             // This block may be zero-filled. A live battery frame can confirm 0%.
             const int electricityOffset = 127;
-            if (response.Length > electricityOffset && response[electricityOffset] is > 0 and <= 100)
+            int electricity = response.Length > electricityOffset ? response[electricityOffset] : 0;
+            int? level = electricity switch
             {
-                UpdatePower(new CameraPower(response[electricityOffset], null, DateTimeOffset.UtcNow));
-                Trace.Note($"Battery · relay login · {response[electricityOffset]}%");
-            }
-            else
+                >= 1 and <= 100 => electricity,
+                >= 101 and <= 200 => electricity - 100,
+                _ => null
+            };
+            string status = electricity switch
             {
-                Trace.Note("Battery · no level in relay login");
+                >= 1 and <= 100 => "Not charging",
+                >= 101 and <= 200 => "Charging",
+                255 => "External power",
+                _ => null
+            };
+            if (status == null)
+            {
+                Trace.Note("Battery · no power reading in relay login");
+                return;
             }
+
+            var now = DateTimeOffset.UtcNow;
+            UpdatePower(new CameraPower(level, status, level.HasValue ? now : null, now));
+            Trace.Note(level.HasValue ? $"Battery · relay login · {level}% · {status}" : $"Battery · relay login · {status}");
         }
 
         private bool HandleBatteryFrame(byte rawType, ReadOnlySpan<byte> frame)
