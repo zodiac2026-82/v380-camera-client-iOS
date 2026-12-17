@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-ios</TargetFramework>
+    <SupportedOSPlatformVersion>16.0</SupportedOSPlatformVersion>
+    <RuntimeIdentifier>ios-arm64</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationId>local.v380.cameras</ApplicationId>
+    <ApplicationTitle>V380 Cameras</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <TrimMode>copy</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <SharedRoot>../android/V380Cameras</SharedRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(SharedRoot)/Core/*.cs;$(SharedRoot)/Http/*.cs;$(SharedRoot)/App/*.cs;$(SharedRoot)/Media/*.cs"
+             Exclude="$(SharedRoot)/App/SecretProtector.cs;$(SharedRoot)/Media/VideoDecoder.cs" />
+    <BundleResource Include="../ui/**/*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

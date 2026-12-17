@@ -1,5 +1,7 @@
+#if !IOS
 using Android.Media;
 using Java.Nio;
+#endif
 using V380Decoder.src;
 
 namespace V380Cameras.Media;
@@ -56,8 +58,12 @@ public static class ClipExporter
         uint segmentId, uint startRaw, int durationSeconds,
         string outputPath, CancellationToken cancellationToken)
     {
+#if IOS
+        ClipWriter? muxer = null;
+#else
         MediaMuxer? muxer = null;
         int track = -1;
+#endif
         long samples = 0;
         bool hevc = false;
 
@@ -100,6 +106,9 @@ public static class ClipExporter
                             {
                                 if (frame.Type != SdPlaybackFrame.VideoKeyFrame) continue;
                                 hevc = !LooksLikeH264(frame.Data);
+#if IOS
+                                muxer = new ClipWriter(outputPath, frame.Data, hevc);
+#else
                                 if (!NalUnits.TrySplitParameterSets(frame.Data, hevc, out var sps, out var pps, out var vps))
                                     throw new InvalidDataException("Clip did not start with SPS/PPS");
 
@@ -127,9 +136,14 @@ public static class ClipExporter
                                 muxer = new MediaMuxer(outputPath, MuxerOutputType.Mpeg4);
                                 track = muxer.AddTrack(format);
                                 muxer.Start();
+#endif
                             }
 
                             lastVideoMs = frame.TimestampMs;
+#if IOS
+                            await muxer.AppendAsync(frame.Data, frame.Type == SdPlaybackFrame.VideoKeyFrame,
+                                (long)(frame.TimestampMs - baselineMs), cancellationToken);
+#else
                             // MediaMuxer expects AVCC (length-prefixed) NAL units,
                             // not Annex-B (start-code delimited) that the camera sends.
                             var avcc = NalUnits.AnnexBToAvcc(frame.Data);
@@ -143,6 +157,7 @@ public static class ClipExporter
                                     : 0
                             };
                             muxer!.WriteSampleData(track, ByteBuffer.Wrap(avcc)!, info);
+#endif
                             samples++;
                             progressed = true;
 
@@ -186,9 +201,14 @@ public static class ClipExporter
         {
             if (muxer != null)
             {
+#if IOS
+                using (muxer)
+                    if (samples > 0) await muxer.FinishAsync();
+#else
                 try { muxer.Stop(); } catch (Exception) { /* nothing usable was written */ }
                 try { muxer.Release(); } catch (Exception) { }
                 try { muxer.Dispose(); } catch (Exception) { }
+#endif
             }
         }
 

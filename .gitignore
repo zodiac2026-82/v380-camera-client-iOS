@@ -42,3 +42,7 @@ venv/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# iOS device builds
+*.ipa
+Payload/

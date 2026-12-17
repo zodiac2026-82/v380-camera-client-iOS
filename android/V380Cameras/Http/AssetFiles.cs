@@ -31,6 +31,10 @@ public static class AssetFiles
         var clean = name.Replace('\\', '/').TrimStart('/');
         if (clean.Length == 0 || clean.Contains("..", StringComparison.Ordinal)) return null;
 
+#if IOS
+        var path = Path.Combine(Foundation.NSBundle.MainBundle.BundlePath, "ui", clean);
+        return File.Exists(path) ? File.ReadAllBytes(path) : null;
+#else
         var assets = Android.App.Application.Context?.Assets;
         if (assets == null) return null;
 
@@ -45,6 +49,7 @@ public static class AssetFiles
         {
             return null;
         }
+#endif
     }
 
     public static string ReadUiText(string name)

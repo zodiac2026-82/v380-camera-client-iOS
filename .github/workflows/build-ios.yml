@@ -1,0 +1,53 @@
+name: Build unsigned iPhone IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.100'
+      - name: Select .NET and Xcode
+        run: |
+          dotnet new globaljson --sdk-version 10.0.100 --roll-forward disable
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | head -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Install iOS workload
+        run: |
+          xcodebuild -version
+          dotnet workload install ios --version 10.0.100
+      - name: Build unsigned device application
+        run: |
+          dotnet build ios/V380Cameras.csproj -c Release -r ios-arm64 \
+            -p:EnableCodeSigning=false -p:CodesignRequireProvisioningProfile=false \
+            -p:EnableDefaultCodesignEntitlements=false
+      - name: Verify and package IPA
+        run: |
+          mkdir Payload
+          app=Payload/V380Cameras.app
+          ditto ios/bin/Release/net10.0-ios/ios-arm64/V380Cameras.app "$app"
+          plutil -lint "$app/Info.plist"
+          exe="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+          test -x "$exe"
+          lipo "$exe" -verify_arch arm64
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          for file in home.html camera.html home.js camera.js style.css; do
+            cmp "ui/$file" "$app/ui/$file"
+          done
+          zip -qry V380Cameras-unsigned.ipa Payload
+          unzip -tq V380Cameras-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: V380Cameras-ios-arm64-unsigned
+          path: V380Cameras-unsigned.ipa
+          if-no-files-found: error

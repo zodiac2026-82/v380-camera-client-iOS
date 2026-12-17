@@ -246,7 +246,11 @@
   const playerSave = $('playerSave');
   let playingTile = null;
 
-  clipDate.value = new Date().toLocaleDateString('en-CA');
+  function dateInput(date) {
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map(n => String(n).padStart(2, '0')).join('-');
+  }
+  clipDate.value = dateInput(new Date());
 
   function clipUrl(clip, download) {
     const query = new URLSearchParams({ id: clip.Id, start: clip.StartRaw, duration: clip.DurationSeconds });
@@ -268,7 +272,19 @@
     return pad(hour) + ':00–' + pad((hour + 1) % 24) + ':00';
   }
 
+  // WebKit probes MP4s with several range requests. Each /api/clip call
+  // opens a new camera playback session, so fetch once and seek locally.
+  let clipRequest;
+  let clipObjectUrl;
+  function releaseClip() {
+    clipRequest?.abort();
+    clipRequest = null;
+    if (clipObjectUrl) URL.revokeObjectURL(clipObjectUrl);
+    clipObjectUrl = null;
+  }
+
   function stopPlayback() {
+    releaseClip();
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -277,7 +293,8 @@
     playingTile = null;
   }
 
-  function playClip(clip, tile) {
+  async function playClip(clip, tile) {
+    releaseClip();
     if (playingTile) playingTile.classList.remove('active');
     playingTile = tile || null;
     if (tile) tile.classList.add('active');
@@ -287,9 +304,28 @@
     playerSave.setAttribute('download', cfg.id + '-' + clip.StartLocal.replace(/[:.]/g, '-') + '.mp4');
     video.removeAttribute('src');
     video.load();
-    video.src = clipUrl(clip, false);
-    video.play().catch(() => {});
     player.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (window.v380IOS) {
+      playerSave.hidden = true;
+      const title = $('playerTitle').textContent;
+      $('playerTitle').textContent = 'Loading recording from camera…';
+      const request = clipRequest = new AbortController();
+      try {
+        const response = await fetch(clipUrl(clip, false), { signal: request.signal });
+        if (!response.ok) throw new Error(await response.text());
+        const blob = await response.blob();
+        if (request.signal.aborted) return;
+        clipObjectUrl = URL.createObjectURL(blob);
+        video.src = clipObjectUrl;
+        $('playerTitle').textContent = title;
+      } catch (error) {
+        if (!request.signal.aborted) $('playerTitle').textContent = 'Could not load recording. ' + error.message;
+        return;
+      }
+    } else {
+      video.src = clipUrl(clip, false);
+    }
+    video.play().catch(() => {});
   }
 
   $('closePlayer').addEventListener('click', stopPlayback);
@@ -357,7 +393,7 @@
     const d = new Date(clipDate.value + 'T12:00:00');
     if (Number.isNaN(d.getTime())) return;
     d.setDate(d.getDate() + days);
-    clipDate.value = d.toLocaleDateString('en-CA');
+    clipDate.value = dateInput(d);
     loadClips();
   }
 

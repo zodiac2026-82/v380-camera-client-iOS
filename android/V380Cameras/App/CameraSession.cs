@@ -1,3 +1,8 @@
+#if IOS
+using CameraLog = V380Cameras.CameraLog;
+#else
+using CameraLog = Android.Util.Log;
+#endif
 using V380Cameras.Media;
 using V380Decoder.src;
 
@@ -79,14 +84,32 @@ public sealed class CameraSession : IAsyncDisposable
         if (error != null) lastError = error;
 
         if (changed || error != null)
-            Android.Util.Log.Info("V380", $"{config.Name}: {next}" + (error == null ? "" : " - " + error));
+            CameraLog.Info("V380", $"{config.Name}: {next}" + (error == null ? "" : " - " + error));
     }
+
+    private bool resumePending;
 
     public void Start()
     {
         lock (gate)
         {
-            if (worker is { IsCompleted: false }) return;
+            if (worker is { IsCompleted: false })
+            {
+                // The app may foreground before the old socket has unwound.
+                if (cts?.IsCancellationRequested == true && !resumePending)
+                {
+                    resumePending = true;
+                    _ = worker.ContinueWith(previous =>
+                    {
+                        lock (gate)
+                        {
+                            if (resumePending && worker == previous) Start();
+                        }
+                    }, TaskScheduler.Default);
+                }
+                return;
+            }
+            resumePending = false;
 
             cts?.Dispose();
             cts = new CancellationTokenSource();
@@ -108,6 +131,7 @@ public sealed class CameraSession : IAsyncDisposable
     {
         lock (gate)
         {
+            resumePending = false;
             try { cts?.Cancel(); } catch (Exception) { }
         }
 
@@ -176,7 +200,7 @@ public sealed class CameraSession : IAsyncDisposable
 
                 if (activeQuality == 1 && Interlocked.Read(ref frames) == 0)
                 {
-                    Android.Util.Log.Warn("V380", $"{config.Name}: HD stream closed with 0 frames; falling back to SD mode");
+                    CameraLog.Warn("V380", $"{config.Name}: HD stream closed with 0 frames; falling back to SD mode");
                     activeQuality = 0;
                 }
 
@@ -226,7 +250,7 @@ public sealed class CameraSession : IAsyncDisposable
             // If the camera is in HD mode but produces 0 frames within 6 seconds, fall back to SD
             if (activeQuality == 1 && Interlocked.Read(ref frames) == 0 && (Environment.TickCount64 - last) > 6000)
             {
-                Android.Util.Log.Warn("V380", $"{config.Name}: HD stream delivered 0 frames in 6s; falling back to SD mode");
+                CameraLog.Warn("V380", $"{config.Name}: HD stream delivered 0 frames in 6s; falling back to SD mode");
                 activeQuality = 0;
                 SetState("reconnecting", "HD stream unsupported; falling back to SD");
                 try { attemptCts?.Cancel(); } catch (Exception) { }
@@ -266,13 +290,13 @@ public sealed class CameraSession : IAsyncDisposable
                     jpeg =>
                     {
                         if (latestJpeg == null)
-                            Android.Util.Log.Info("V380", $"{config.Name}: first JPEG, {jpeg.Length} bytes");
+                            CameraLog.Info("V380", $"{config.Name}: first JPEG, {jpeg.Length} bytes");
                         latestJpeg = jpeg;
                         Interlocked.Exchange(ref latestJpegTicks, Environment.TickCount64);
                     });
                 lock (gate) decoder = active;
                 decoderFailures = 0;
-                Android.Util.Log.Info("V380",
+                CameraLog.Info("V380",
                     $"{config.Name}: decoder started, {width}x{height}, " +
                     (codec == VideoCodec.H265 ? "H.265" : "H.264"));
             }
