@@ -83,6 +83,8 @@
   const pill = $('statusPill');
   let liveTimer = 0;
   let liveFailures = 0;
+  let connectionHint = '';
+  let report = '';
 
   async function refreshFrame() {
     if (document.hidden) { liveTimer = setTimeout(refreshFrame, 800); return; }
@@ -103,7 +105,7 @@
     } catch (error) {
       liveFailures++;
       overlay.classList.remove('hidden');
-      overlay.textContent = liveFailures > 2 ? 'Camera reconnecting — retrying automatically' : 'Connecting to camera…';
+      overlay.textContent = connectionHint || (liveFailures > 2 ? 'Camera reconnecting — retrying automatically' : 'Connecting to camera…');
       setStatus('reconnecting', 'warn');
     }
     liveTimer = setTimeout(refreshFrame, 260);
@@ -483,14 +485,55 @@
   });
 
   /* ---------- health ---------- */
-  setInterval(async () => {
+  function showDiagnostics(data) {
+    const d = data.diagnostics;
+    if (!d) return;
+    $('diagnostics').hidden = false;
+    const stage = d.retrySeconds ? 'Retrying in ' + d.retrySeconds + ' s' : d.stage;
+    const stats = 'Attempt ' + d.attempt + ' · ' + d.elapsedSeconds + ' s · ' + data.frames + ' frames this session';
+    $('diagStage').textContent = stage;
+    $('diagStats').textContent = stats;
+    $('diagFailure').hidden = !d.lastFailure;
+    $('diagFailure').textContent = d.lastFailure ? 'Last failure · ' + d.lastFailure : '';
+    $('diagEvents').textContent = [...d.events].reverse().join('\n');
+    connectionHint = (d.retrySeconds && d.lastFailure ? d.lastFailure + ' · ' : '') + stage + ' · See Info';
+    // Deliberately omit the camera config, raw lastError and network addresses.
+    report = ['V380 · ' + (cfg.remote ? 'Relay' : 'LAN'), stats, stage,
+      $('diagFailure').textContent, 'Events (local time)', ...d.events].filter(Boolean).join('\n');
+  }
+
+  $('copyReport').addEventListener('click', async () => {
+    const snapshot = report;
     try {
-      const res = await fetch('/health', { signal: AbortSignal.timeout(4000) });
-      const data = await res.json();
-      if (data.state === 'streaming' && data.videoFresh) setStatus('live', 'ok');
-      else setStatus(data.state || 'starting', 'warn');
-    } catch (error) {
-      setStatus('reconnecting', 'warn');
+      await navigator.clipboard.writeText(snapshot);
+      $('manualCopy').hidden = true;
+      toast('Diagnostics copied');
+    } catch {
+      const box = $('manualCopy');
+      box.value = snapshot;
+      box.hidden = false;
+      box.focus();
+      box.select();
+      toast('Select the report and tap Copy');
     }
-  }, 5000);
+  });
+
+  async function pollHealth() {
+    try {
+      if (document.hidden) return;
+      const res = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      showDiagnostics(data);
+      if (data.videoFresh && !liveFailures) setStatus('live', 'ok');
+      else if (!liveFailures) setStatus(data.state || 'starting', 'warn');
+    } catch {
+      connectionHint = 'Cannot reach the app’s local camera service';
+      $('diagStage').textContent = connectionHint;
+      setStatus('reconnecting', 'warn');
+    } finally {
+      setTimeout(pollHealth, liveFailures || !$('panel-info').hidden ? 1200 : 5000);
+    }
+  }
+  pollHealth();
 })();

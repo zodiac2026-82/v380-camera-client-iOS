@@ -69,19 +69,24 @@ namespace V380Decoder.src
         /// </summary>
         public event Action<byte[], bool, VideoCodec> VideoReceived;
 
+        internal ConnectionTrace Trace { get; set; } = new();
+
         public int GetAuthTicket()
         {
             try
             {
+                Trace.Step($"Login TCP · port {port}");
                 authClient = new TcpClient();
                 var r = authClient.BeginConnect(ip, port, null, null);
                 if (!r.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(5)))
                 {
+                    Trace.Fail("TCP connection timed out after 5 s");
                     Console.Error.WriteLine("[AUTH] failed connecting to socket. retrying...");
                     return 0;
                 }
                 authClient.EndConnect(r);
                 authStream = authClient.GetStream();
+                Trace.Step("Camera authentication");
 
                 var encryptedPassword = GeneratePassword(password);
                 var userBytes = Encoding.ASCII.GetBytes(username);
@@ -117,6 +122,7 @@ namespace V380Decoder.src
                 var resp = ReceiveData(authStream, 256);
                 if (resp == null || resp.Length < 256)
                 {
+                    Trace.Fail($"Login response incomplete ({resp?.Length ?? 0}/256 bytes after up to 5 s)");
                     Console.Error.WriteLine("[AUTH] failed receive response. retrying...");
                     return 0;
                 }
@@ -124,12 +130,20 @@ namespace V380Decoder.src
                 uint respCmd = ReadUInt32LE(resp, 0);
                 if (respCmd != 1168)
                 {
+                    Trace.Fail("Unexpected login response (expected 1168)");
                     Console.Error.WriteLine($"[AUTH] invalid response cmd: {respCmd} (expected 1168). retrying...");
                     return 0;
                 }
                 uint loginResult = ReadUInt32LE(resp, 4);
                 if (loginResult != 1001)
                 {
+                    Trace.Fail(loginResult switch
+                    {
+                        1011 => "Username rejected (1011)",
+                        1012 => "Password rejected (1012)",
+                        1018 => "Device ID rejected (1018)",
+                        _ => $"Login rejected ({loginResult})"
+                    });
                     if (loginResult == 1011)
                         Console.Error.WriteLine($"[AUTH] invalid username. exiting...");
                     else if (loginResult == 1012)
@@ -172,11 +186,13 @@ namespace V380Decoder.src
                 authTicket = ticket;
 
                 Console.Error.WriteLine($"[AUTH] success deviceVersion={deviceVersion}");
+                Trace.Step("Login accepted");
                 authStream.Close(); authClient.Close();
                 return 1;
             }
             catch (Exception ex)
             {
+                Trace.Fail(ConnectionTrace.Describe(ex));
                 Console.Error.WriteLine($"[AUTH] Error: {ex.Message}");
                 return 0;
             }
@@ -189,6 +205,7 @@ namespace V380Decoder.src
 
         public bool StreamLogin()
         {
+            Trace.Step($"Stream TCP · port {port}");
             streamClient = new TcpClient
             {
                 NoDelay = true,
@@ -197,12 +214,14 @@ namespace V380Decoder.src
             var r = streamClient.BeginConnect(ip, port, null, null);
             if (!r.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(5)))
             {
+                Trace.Fail("TCP connection timed out after 5 s");
                 Console.Error.WriteLine("[STREAM] failed connecting to socket. retrying...");
                 return false;
             }
             ;
             streamClient.EndConnect(r);
             streamStream = streamClient.GetStream();
+            Trace.Step("Stream login");
 
             var cmd301 = new byte[256];
             WriteUInt32LE(cmd301, 0, 301);
@@ -239,12 +258,14 @@ namespace V380Decoder.src
 
             if (resp401 == null || resp401.Length < 8)
             {
+                Trace.Fail($"Stream response incomplete ({resp401?.Length ?? 0} bytes after up to 5 s)");
                 Console.Error.WriteLine("[STREAM] login failed receive response");
                 return false;
             }
             var respCmd = ReadUInt32LE(resp401, 0);
             if (respCmd != 401)
             {
+                Trace.Fail("Unexpected stream response (expected 401)");
                 Console.Error.WriteLine($"[STREAM] login invalid response cmd: {respCmd} (expected 401)");
                 return false;
             }
@@ -252,6 +273,7 @@ namespace V380Decoder.src
             int result = (int)ReadUInt32LE(resp401, 4);
             if (result == -11 || result == -12)
             {
+                Trace.Fail($"Stream rejected ({result})");
                 Console.Error.WriteLine($"[STREAM] login failed result={result}");
                 return false;
             }
@@ -288,10 +310,13 @@ namespace V380Decoder.src
         public bool StartStream()
         {
             Console.Error.WriteLine($"[STREAM] starting stream...");
+            Trace.Step("Start video");
             var cmd303 = new byte[256];
             WriteUInt32LE(cmd303, 0, 303);
             WriteUInt16LE(cmd303, 4, 0x3001);
-            return SendData(streamStream, cmd303);
+            if (!SendData(streamStream, cmd303)) return false;
+            Trace.Step("Waiting for first video frame");
+            return true;
         }
 
         /// <summary>
@@ -404,6 +429,7 @@ namespace V380Decoder.src
             }
             catch (Exception ex)
             {
+                if (!ct.IsCancellationRequested) Trace.Fail(ConnectionTrace.Describe(ex));
                 Console.Error.WriteLine($"[RECV] {ex.Message}");
                 Console.Error.WriteLine($"[RECV] {ex.StackTrace}");
             }
@@ -976,7 +1002,7 @@ namespace V380Decoder.src
         bool SendData(NetworkStream s, byte[] d)
         {
             try { s.Write(d, 0, d.Length); s.Flush(); return true; }
-            catch (Exception ex) { Console.Error.WriteLine($"[SEND] {ex.Message}"); return false; }
+            catch (Exception ex) { Trace.Fail(ConnectionTrace.Describe(ex)); Console.Error.WriteLine($"[SEND] {ex.Message}"); return false; }
         }
 
         byte[] ReceiveData(NetworkStream s, int max)
@@ -1006,6 +1032,7 @@ namespace V380Decoder.src
             {
                 if (DateTime.Now > deadline)
                 {
+                    Trace.Fail($"Media read timeout ({tot}/{cnt} bytes)");
                     needReconnect = true;
                     return tot;
                 }

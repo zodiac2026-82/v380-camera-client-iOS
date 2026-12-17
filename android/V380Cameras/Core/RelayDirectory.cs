@@ -16,12 +16,14 @@ internal static class RelayDirectory
         UseCookies = false
     }) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 32768 };
 
-    public static async Task<string> ResolveAsync(int deviceId, int attempt, CancellationToken ct)
+    public static async Task<string> ResolveAsync(int deviceId, int attempt, CancellationToken ct, ConnectionTrace trace)
     {
+        trace.Step("V380 relay directory · HTTP port 8001");
         using var request = Request(deviceId, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        return Select(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), attempt);
+        trace.Step($"Read relay list · HTTP {(int)response.StatusCode}");
+        return Select(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), attempt, trace);
     }
 
     internal static HttpRequestMessage Request(int deviceId, long timestamp)
@@ -45,12 +47,16 @@ internal static class RelayDirectory
         };
     }
 
-    internal static string Select(byte[] body, int attempt)
+    internal static string Select(byte[] body, int attempt, ConnectionTrace? trace = null)
     {
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
-        if (root.GetProperty("code").GetInt32() != 2000)
+        var code = root.GetProperty("code").GetInt32();
+        if (code != 2000)
+        {
+            trace?.Fail($"Directory rejected request (code {code})");
             throw new IOException("V380 declined the relay request. Check the device ID and phone clock.");
+        }
         var hosts = new List<string>();
         foreach (var item in root.GetProperty("data").EnumerateArray())
         {
@@ -68,7 +74,12 @@ internal static class RelayDirectory
                 b[0] == 203 && b[1] == 0 && b[2] == 113) continue;
             if (!hosts.Contains(ip.ToString())) hosts.Add(ip.ToString());
         }
-        if (hosts.Count == 0) throw new IOException("V380 returned no usable remote server.");
+        if (hosts.Count == 0)
+        {
+            trace?.Fail("No usable relay addresses");
+            throw new IOException("V380 returned no usable remote server.");
+        }
+        trace?.Step($"Selected relay {attempt % hosts.Count + 1} of {hosts.Count}");
         return hosts[attempt % hosts.Count];
     }
 }

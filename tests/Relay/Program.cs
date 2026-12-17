@@ -79,3 +79,20 @@ foreach (var source in new[] { SourceStream.Lan, SourceStream.Cloud })
     await server;
     Console.WriteLine($"{source} passed");
 }
+
+var trace = new ConnectionTrace();
+trace.Begin(true, true);
+trace.Step("Relay directory");
+trace.FailUnlessRecorded(new HttpRequestException("sensitive content", null, HttpStatusCode.Forbidden));
+trace.FailUnlessRecorded(new IOException("more details"));
+trace.Retry(TimeSpan.FromSeconds(30));
+var failed = JsonSerializer.SerializeToElement(trace.Snapshot());
+Check(failed.GetProperty("lastFailure").GetString()!.Contains("Relay directory — HTTP 403"), "first failure retained");
+Check(failed.GetProperty("retrySeconds").GetInt32() > 0, "retry countdown");
+trace.Begin(true, false);
+for (int i = 0; i < 60; i++) trace.Step("Test event");
+var next = JsonSerializer.SerializeToElement(trace.Snapshot());
+Check(next.GetProperty("attempt").GetInt32() == 2 && next.GetProperty("retrySeconds").GetInt32() == 0, "next attempt");
+Check(next.GetProperty("events").GetArrayLength() == 48, "bounded history");
+Check(!next.ToString().Contains("sensitive") && next.ToString().Contains("HTTP 403"), "sanitized failure across retries");
+Console.WriteLine("Diagnostics passed");

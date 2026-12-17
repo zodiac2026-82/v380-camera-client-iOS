@@ -42,6 +42,8 @@ public sealed class CameraSession : IAsyncDisposable
     private long lastFrameTicks;
     private long frames;
     private int restarts;
+    private int sawVideo, sawJpeg;
+    internal ConnectionTrace Diagnostics { get; } = new();
     private int decoderFailures;
     private volatile bool decoderBlocked;
     private volatile string state = "starting";
@@ -158,11 +160,14 @@ public sealed class CameraSession : IAsyncDisposable
             V380Client? connection = null;
             try
             {
+                Diagnostics.Begin(config.Remote, activeQuality == 1);
+                Interlocked.Exchange(ref sawVideo, 0);
+                Interlocked.Exchange(ref sawJpeg, 0);
                 var host = config.Host;
                 if (config.Remote)
                 {
                     SetState("finding relay");
-                    host = await RelayDirectory.ResolveAsync(config.DeviceId, relayAttempt++, attempt.Token);
+                    host = await RelayDirectory.ResolveAsync(config.DeviceId, relayAttempt++, attempt.Token, Diagnostics);
                 }
                 stop.ThrowIfCancellationRequested();
                 SetState(config.Remote ? "connecting via V380" : "connecting");
@@ -171,7 +176,7 @@ public sealed class CameraSession : IAsyncDisposable
                     host, config.Port, (uint)config.DeviceId,
                     config.Username, config.Password,
                     config.Remote ? SourceStream.Cloud : SourceStream.Lan, OutputMode.Video,
-                    q);
+                    q) { Trace = Diagnostics };
 
                 connection.VideoReceived += OnVideo;
                 connection.AudioReceived += OnAudio;
@@ -185,6 +190,7 @@ public sealed class CameraSession : IAsyncDisposable
                 {
                     // A rejected password will not fix itself by retrying fast.
                     SetState("error", config.Remote ? "V380 rejected the login. Check the device ID and camera credentials." : "The camera rejected this username or password.");
+                    Diagnostics.Retry(TimeSpan.FromSeconds(30));
                     await Task.Delay(TimeSpan.FromSeconds(30), stop);
                     continue;
                 }
@@ -209,6 +215,7 @@ public sealed class CameraSession : IAsyncDisposable
                 if (activeQuality == 1 && Interlocked.Read(ref frames) == 0)
                 {
                     CameraLog.Warn("V380", $"{config.Name}: HD stream closed with 0 frames; falling back to SD mode");
+                    Diagnostics.Fail("No HD frames received, switching to SD");
                     activeQuality = 0;
                 }
 
@@ -221,6 +228,7 @@ public sealed class CameraSession : IAsyncDisposable
             catch (Exception ex)
             {
                 if (stop.IsCancellationRequested) break;
+                Diagnostics.FailUnlessRecorded(ex);
                 SetState("reconnecting", ex.Message);
                 Interlocked.Increment(ref restarts);
                 failures++;
@@ -235,6 +243,7 @@ public sealed class CameraSession : IAsyncDisposable
             if (stop.IsCancellationRequested) break;
 
             var backoff = TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(failures, 5)));
+            Diagnostics.Retry(backoff);
             try { await Task.Delay(backoff, stop); }
             catch (OperationCanceledException) { break; }
         }
@@ -260,6 +269,7 @@ public sealed class CameraSession : IAsyncDisposable
             {
                 CameraLog.Warn("V380", $"{config.Name}: HD stream delivered 0 frames in 6s; falling back to SD mode");
                 activeQuality = 0;
+                Diagnostics.Fail("No HD frames in 6 s, switching to SD");
                 SetState("reconnecting", "HD stream unsupported; falling back to SD");
                 try { attemptCts?.Cancel(); } catch (Exception) { }
                 try { client?.Dispose(); } catch (Exception) { }
@@ -268,6 +278,7 @@ public sealed class CameraSession : IAsyncDisposable
 
             if (Environment.TickCount64 - last <= StallSeconds * 1000) continue;
 
+            Diagnostics.Fail($"No video for {StallSeconds} s");
             SetState("reconnecting", "No video for " + StallSeconds + " s");
             try { attemptCts?.Cancel(); } catch (Exception) { }
             try { client?.Dispose(); } catch (Exception) { }
@@ -278,6 +289,8 @@ public sealed class CameraSession : IAsyncDisposable
     {
         Interlocked.Exchange(ref lastFrameTicks, Environment.TickCount64);
         Interlocked.Increment(ref frames);
+        if (Interlocked.Exchange(ref sawVideo, 1) == 0)
+            Diagnostics.Step($"Video received · {codec}");
 
         var active = decoder;
         if (active == null)
@@ -290,6 +303,7 @@ public sealed class CameraSession : IAsyncDisposable
             {
                 int width = Math.Max(2, client?.Width ?? 1280);
                 int height = Math.Max(2, client?.Height ?? 720);
+                Diagnostics.Step($"Starting decoder · {width}×{height}");
                 active = new VideoDecoder(
                     width,
                     height,
@@ -297,6 +311,8 @@ public sealed class CameraSession : IAsyncDisposable
                     TargetFps, JpegQuality,
                     jpeg =>
                     {
+                        if (Interlocked.Exchange(ref sawJpeg, 1) == 0)
+                            Diagnostics.Step("Live video decoded");
                         if (latestJpeg == null)
                             CameraLog.Info("V380", $"{config.Name}: first JPEG, {jpeg.Length} bytes");
                         latestJpeg = jpeg;
@@ -312,6 +328,7 @@ public sealed class CameraSession : IAsyncDisposable
             {
                 // An unsupported codec would otherwise throw on every key frame
                 // for the life of the connection.
+                Diagnostics.Fail("Decoder unavailable · " + ConnectionTrace.Describe(ex));
                 SetState(state, "Video decoder unavailable: " + ex.Message);
                 if (++decoderFailures >= 3) decoderBlocked = true;
                 return;
@@ -325,6 +342,7 @@ public sealed class CameraSession : IAsyncDisposable
         catch (Exception ex)
         {
             // A wedged decoder must not take the camera socket down with it.
+            Diagnostics.Fail("Decode failed · " + ConnectionTrace.Describe(ex));
             SetState(state, "Video decode failed: " + ex.Message);
             if (++decoderFailures >= 3) decoderBlocked = true;
             lock (gate)

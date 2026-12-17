@@ -42,6 +42,8 @@ On iPhone or Android, open **Add camera → Connection → Remote via V380**. En
 
 **Security and privacy.** This mode sends the device ID to V380's legacy HTTP directory and uses the returned relay for the camera login and media, even on Wi-Fi. The directory response is unauthenticated. An active network attacker could redirect the connection and recover camera credentials or see video. Use local mode if this is unacceptable. Local entries never fall back to the relay. No port forwarding, VPN or home server is required for relay mode.
 
+To troubleshoot a connection, open **Info → Connection diagnostics**. Review the last failure and expand **Recent events**. **Copy diagnostics** copies a snapshot in chronological order. The history is held in memory for the current camera session and excludes camera names, addresses, device IDs, credentials and tickets.
+
 This is a C# implementation of the device-ID flow described by [V380Decoder](https://github.com/PyanSofyan/V380Decoder), independent of the manufacturer's app and SDK. It uses the existing cloud login and session packet formats. It does not implement a separate solar wake-up command, account binding or P2P hole punching. Service availability, firmware support and forwarding of SD commands over the relay are unverified.
 
 To test, first confirm that the camera is awake and online. Disable phone Wi-Fi, allow cellular data and open the remote entry. Check for moving video, then try **Recordings** with a known event. See the camera's menu for the latest connection error. If a sleeping camera fails, repeat while awake. Run `dotnet run --project tests/Relay` for the offline protocol checks.

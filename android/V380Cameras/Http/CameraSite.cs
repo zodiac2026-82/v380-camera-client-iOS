@@ -182,6 +182,7 @@ public sealed class CameraSite : IAsyncDisposable
             frameAgeSeconds = session.FrameAgeSeconds,
             state = session.State,
             restarts = session.Restarts,
+            diagnostics = session.Diagnostics.Snapshot(),
             lastError = session.LastError
         });
     }

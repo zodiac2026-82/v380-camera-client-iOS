@@ -120,6 +120,18 @@
   </section>
 
   <section class="panel" id="panel-info" role="tabpanel" aria-labelledby="tab-info" hidden>
+    <div class="card" id="diagnostics" hidden>
+      <h2>Connection diagnostics</h2>
+      <strong id="diagStage"></strong>
+      <div class="hint" id="diagStats"></div>
+      <p id="diagFailure" hidden></p>
+      <div class="btn-row"><button class="btn" id="copyReport" type="button">Copy diagnostics</button></div>
+      <textarea id="manualCopy" readonly hidden aria-label="Select and copy diagnostics"></textarea>
+      <details>
+        <summary>Recent events · newest first</summary>
+        <pre id="diagEvents"></pre>
+      </details>
+    </div>
     <div class="card">
       <h2>Camera</h2>
       <div class="row"><span class="label">Name</span><span class="hint" id="infoName"></span></div>
