@@ -157,12 +157,21 @@ internal static class CloudDiagnostics
             .WithTcpServer(broker.IdnHost, port)
             .WithoutThrowOnNonSuccessfulConnectResponse()
             .WithTlsOptions(tls => tls.UseTls())
+            .WithKeepAlivePeriod(TimeSpan.FromMinutes(1))
             .WithCredentials(user, pass)
             .WithClientId(useIssuedId ? clientId : clientId + "_diag_" + Guid.NewGuid().ToString("N")[..8])
             .Build();
         string topic = FormattableString.Invariant($"UID/{uid}/message");
         int received = 0;
         int cameraMatches = 0;
+        string selectedId = deviceId.ToString(CultureInfo.InvariantCulture);
+        string Counts() => $"{Volatile.Read(ref received)} new messages · {Volatile.Read(ref cameraMatches)} matched selected camera";
+        var disconnected = new TaskCompletionSource<MqttClientDisconnectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        mqtt.DisconnectedAsync += args =>
+        {
+            disconnected.TrySetResult(args);
+            return Task.CompletedTask;
+        };
         mqtt.ApplicationMessageReceivedAsync += message =>
         {
             var packet = message.ApplicationMessage;
@@ -177,17 +186,16 @@ internal static class CloudDiagnostics
                     var nested = Get(ev, "data");
                     if (nested.ValueKind == JsonValueKind.Object) ev = nested;
                     var device = Scalar(ev, "dev_id", "device_id", "devId", "deviceId", "did");
-                    if (device == deviceId.ToString(CultureInfo.InvariantCulture))
-                        Interlocked.Increment(ref cameraMatches);
-                    if (ordinal <= 25)
-                        log($"MQTT message {ordinal} · {(device.Length == 0 ? "camera unknown" : device == deviceId.ToString(CultureInfo.InvariantCulture) ? "selected camera" : "another camera")} · {DescribeEvent(ev)}");
+                    bool selected = device == selectedId;
+                    if (selected) Interlocked.Increment(ref cameraMatches);
+                    log($"MQTT message {ordinal} · {(device.Length == 0 ? "camera unknown" : selected ? "selected camera" : "another camera")} · {DescribeEvent(ev)}");
                 }
                 catch (JsonException)
                 {
-                    if (ordinal <= 25) log($"MQTT message {ordinal} · non-JSON · {packet.PayloadSegment.Count} bytes");
+                    log($"MQTT message {ordinal} · non-JSON · {packet.PayloadSegment.Count} bytes");
                 }
             }
-            else if (ordinal <= 25) log($"MQTT message {ordinal} · {packet.PayloadSegment.Count} bytes");
+            else log($"MQTT message {ordinal} · {packet.PayloadSegment.Count} bytes");
             return Task.CompletedTask;
         };
         string stage = "MQTT login";
@@ -214,16 +222,55 @@ internal static class CloudDiagnostics
             log("MQTT SUBACK · " + string.Join(", ", reply.Items.Select(item => item.ResultCode))
                 + $" · {timer.ElapsedMilliseconds} ms");
             if (!reply.Items.Any(item => (int)item.ResultCode < 128)) return;
-            log("Listening for 60 seconds. Trigger motion at the selected camera now.");
-            for (var remaining = 60; remaining > 0 && mqtt.IsConnected; remaining -= 5)
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
-            log($"MQTT finished · {received} new messages · {cameraMatches} matched selected camera"
-                + (mqtt.IsConnected ? "" : " · broker disconnected"));
+            stage = "MQTT listener";
+            timer.Restart();
+            await MonitorBrokerAsync(mqtt, disconnected.Task, Counts, log, TimeSpan.FromSeconds(30), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             log($"{stage} failed · {Failure(ex)} · {timer.ElapsedMilliseconds} ms");
+        }
+    }
+
+    internal static async Task MonitorBrokerAsync(IMqttClient mqtt, Task<MqttClientDisconnectedEventArgs> disconnected,
+        Func<string> counts, Action<string> log, TimeSpan pingInterval, CancellationToken ct)
+    {
+        log($"MQTT listening until stopped · broker check every {pingInterval.TotalSeconds:0} s");
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    var result = await disconnected.WaitAsync(pingInterval, ct);
+                    log($"MQTT disconnected · {result.Reason}"
+                        + (result.Exception == null ? "" : $" · {Failure(result.Exception)}"));
+                    break;
+                }
+                catch (TimeoutException)
+                {
+                    // A live socket flag cannot confirm the broker is still responding.
+                }
+
+                using var pingTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                pingTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                var ping = Stopwatch.StartNew();
+                try
+                {
+                    await mqtt.PingAsync(pingTimeout.Token);
+                    log($"MQTT connected · PINGRESP in {ping.ElapsedMilliseconds} ms · {counts()}");
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    log($"MQTT broker check failed · {Failure(ex)}");
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            log($"MQTT finished · {counts()}");
         }
     }
 

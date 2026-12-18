@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using Foundation;
 using UIKit;
 using WebKit;
@@ -17,7 +16,7 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
             || origin.Port != new Uri(manager.Url).Port || controller.PresentedViewController != null) return;
 
         var form = UIAlertController.Create("V380 cloud diagnostics",
-            "Sign in with your V380 Pro account. Live tests listen for 60 seconds. Close V380 Pro before trying the issued ID because it may briefly disconnect the official app’s live message session.",
+            "Live tests listen until stopped or disconnected. Keep this screen open to receive MQTT messages. Using the issued ID may disconnect the official app’s live message session.",
             UIAlertControllerStyle.Alert);
         form.AddTextField(field =>
         {
@@ -89,13 +88,24 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
             text.TrailingAnchor.ConstraintEqualTo(view.SafeAreaLayoutGuide.TrailingAnchor, -8)
         ]);
         var sheet = new UINavigationController(report) { ModalInPresentation = true };
-        var output = new StringBuilder();
-        var stop = new CancellationTokenSource(TimeSpan.FromSeconds(170));
+        const int maxLines = 1000;
+        var output = new Queue<string>(maxLines);
+        int omittedLines = 0;
+        bool live = mode != CloudDiagnosticsMode.History;
         bool closed = false;
+        var stop = new CancellationTokenSource();
+        var app = UIApplication.SharedApplication;
+        bool previousIdleTimer = app.IdleTimerDisabled;
+        if (live) app.IdleTimerDisabled = true;
+        var notifications = NSNotificationCenter.DefaultCenter;
+        var background = live ? notifications.AddObserver(UIApplication.DidEnterBackgroundNotification,
+            _ => Log("App moved to background · iOS may suspend MQTT")) : null;
+        var foreground = live ? notifications.AddObserver(UIApplication.WillEnterForegroundNotification,
+            _ => Log("App returned to foreground")) : null;
         var stopButton = new UIBarButtonItem("Stop", UIBarButtonItemStyle.Plain, (_, _) => stop.Cancel());
         var copy = new UIBarButtonItem("Copy", UIBarButtonItemStyle.Plain, (_, _) =>
         {
-            UIPasteboard.General.String = output.ToString();
+            UIPasteboard.General.String = text.Text;
         });
         report.NavigationItem.RightBarButtonItems = [copy, stopButton];
         report.NavigationItem.LeftBarButtonItem = new UIBarButtonItem("Done", UIBarButtonItemStyle.Done, (_, _) =>
@@ -106,13 +116,22 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
         });
         controller.PresentViewController(sheet, true, null);
 
-        void Log(string line) => UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        void Log(string line)
         {
-            if (closed) return;
-            output.AppendLine($"{DateTime.Now:HH:mm:ss}  {line}");
-            text.Text = output.ToString();
-            if (text.Text.Length > 0) text.ScrollRangeToVisible(new NSRange(text.Text.Length - 1, 1));
-        });
+            var timestamp = DateTimeOffset.Now;
+            app.BeginInvokeOnMainThread(() =>
+            {
+                if (closed) return;
+                if (output.Count == maxLines)
+                {
+                    output.Dequeue();
+                    omittedLines++;
+                }
+                output.Enqueue($"{timestamp:yyyy-MM-dd HH:mm:ss zzz}  {line}");
+                text.Text = (omittedLines > 0 ? $"Earlier log lines omitted · {omittedLines}\n" : "") + string.Join("\n", output);
+                text.ScrollRangeToVisible(new NSRange(text.Text.Length - 1, 1));
+            });
+        }
 
         var cameras = manager.Describe().Where(camera => camera.DeviceId == deviceId).ToArray();
         Log(mode == CloudDiagnosticsMode.History ? "Cloud account, camera and history test"
@@ -147,14 +166,19 @@ internal sealed class CloudDiagnosticsUi(UIViewController controller, CameraMana
                 stop.Token.ThrowIfCancellationRequested();
                 await CloudDiagnostics.CheckAsync(user, password, deviceId, mode, Log, stop.Token);
             }
-            catch (OperationCanceledException) { Log("Diagnostics stopped or timed out."); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { Log("Diagnostics stopped."); }
             catch (Exception ex) { Log($"Diagnostics stopped · {ex.GetType().Name}"); }
             finally
             {
                 Log("Done. Copy the report to share it.");
-                UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                app.BeginInvokeOnMainThread(() =>
                 {
                     stopButton.Enabled = false;
+                    if (live) app.IdleTimerDisabled = previousIdleTimer;
+                    if (background != null) notifications.RemoveObserver(background);
+                    if (foreground != null) notifications.RemoveObserver(foreground);
+                    background?.Dispose();
+                    foreground?.Dispose();
                     stop.Dispose();
                 });
             }
