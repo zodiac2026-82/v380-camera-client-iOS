@@ -30,6 +30,7 @@ public sealed class AppDelegate : UIApplicationDelegate
         };
         dialogs = new Dialogs(controller);
         config.UserContentController.AddScriptMessageHandler(new CloudDiagnosticsUi(controller, manager), "v380CloudDiagnostics");
+        config.UserContentController.AddScriptMessageHandler(new OnvifDiagnosticsUi(controller, manager), "v380OnvifDiagnostics");
         var web = new WKWebView(root.Bounds, config)
         {
             TranslatesAutoresizingMaskIntoConstraints = false,

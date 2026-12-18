@@ -1,11 +1,19 @@
 (() => {
   const $ = id => document.getElementById(id);
   const cloud = window.webkit?.messageHandlers?.v380CloudDiagnostics;
+  const onvif = window.webkit?.messageHandlers?.v380OnvifDiagnostics;
   if (cloud) {
     const button = $("cloudDiagnostics");
     if (button) {
       button.hidden = false;
       button.addEventListener("click", () => cloud.postMessage("open"));
+    }
+  }
+  if (onvif) {
+    const button = $("onvifDiagnostics");
+    if (button) {
+      button.hidden = false;
+      button.addEventListener("click", () => onvif.postMessage("open"));
     }
   }
   const list = $('cams');

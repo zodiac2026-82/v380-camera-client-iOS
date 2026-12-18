@@ -90,6 +90,11 @@ public sealed class CameraManager : IAsyncDisposable
     }
 
 #if IOS
+    internal CameraConfig? FindLocalCamera(string id) =>
+        store.Find(id) is { Remote: false } camera ? camera : null;
+#endif
+
+#if IOS
     internal async Task<V380Decoder.src.SdRecordingList?> ReadDiagnosticRecordingsAsync(int deviceId, CancellationToken ct)
     {
         CameraSession? session;
