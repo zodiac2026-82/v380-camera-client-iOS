@@ -17,6 +17,7 @@ import argparse
 import base64
 import concurrent.futures
 import hashlib
+import getpass
 import http.client
 import re
 import socket
@@ -263,6 +264,10 @@ def main() -> int:
     args = parser.parse_args()
 
     print("V380 ONVIF probe. Use only against a camera you own or are authorised to test.")
+    if not args.user:
+        args.user = input("ONVIF username (press Enter for anonymous): ").strip()
+    if args.user and not args.password:
+        args.password = getpass.getpass("ONVIF password: ")
     open_ports = [] if args.skip_scan else scan_ports(args.host, args.timeout, args.workers)
     print()
     print("WS-Discovery multicast probe...")
