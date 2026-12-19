@@ -18,6 +18,22 @@ This independent fork brings V380 camera viewing to iPhone using C# and .NET 10 
 
 This is a test build. Audio, controls and event labels vary by firmware. For troubleshooting, use **Info → Copy diagnostics** and review the text before sharing.
 
+## Windows ONVIF probe
+
+The repository includes a standard-library Python probe for checking whether a
+local V380 camera exposes ONVIF services or motion events. It scans TCP ports
+1 through 65535, sends an ONVIF WS-Discovery probe, tests every discovered open
+port for GetServices, and attempts an event PullPoint subscription.
+
+From PowerShell on a Windows computer connected to the same Wi-Fi:
+
+    py tools\\onvif_probe_windows.py --host 192.168.1.119 --user admin --password your-camera-password
+
+The full scan can take a few minutes. The script prints open ports, ONVIF
+service addresses, event topics, authentication challenges, and any
+notifications received during the 20-second PullPoint wait. Use
+`--skip-scan` after the first run when testing a known port.
+
 [Platform guide and protocol credits](https://github.com/zodiac2026-82/v380-camera-client-iOS/blob/codex/ios-ipa/PLATFORM-GUIDE.md) · [MIT license](LICENSE)
 
 This project is independent of MacroVideo and V380.
